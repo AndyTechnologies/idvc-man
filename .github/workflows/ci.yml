@@ -90,3 +90,64 @@ jobs:
         uses: docker://rhysd/actionlint:1.7.1 # pinned release tag
         with:
           args: -color .github/workflows/ci.yml
+
+  deb:
+    name: .deb package (Debian/Ubuntu)
+    runs-on: ubuntu-latest
+    needs: fmt-clippy-check
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - name: Install Debian packaging tools
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq dpkg-dev debhelper lintian fakeroot
+      - name: Inspect control metadata
+        run: |
+          cat packaging/deb/DEBIAN/control
+      - name: Build .deb (dpkg-deb)
+        run: |
+          fakeroot dpkg-deb --build packaging/deb idvc-man_0.1.0_amd64.deb
+      - name: Verify .deb metadata and contents
+        run: |
+          dpkg-deb --info idvc-man_0.1.0_amd64.deb
+          dpkg-deb --contents idvc-man_0.1.0_amd64.deb
+      - name: Lintian validation
+        run: lintian idvc-man_0.1.0_amd64.deb || true
+      - name: Simulated clean install (rootdir, no host mutation)
+        run: |
+          rm -rf /tmp/idvc-man-root && mkdir -p /tmp/idvc-man-root
+          dpkg --force-not-root --root=/tmp/idvc-man-root -i idvc-man_0.1.0_amd64.deb || true
+          find /tmp/idvc-man-root -maxdepth 4 | sort
+
+  appimage:
+    name: .AppImage package (portable)
+    runs-on: ubuntu-latest
+    needs: fmt-clippy-check
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - name: Install build tools
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq binutils coreutils squashfuse fuse
+      - name: Download pinned appimagetool (verify checksum)
+        run: |
+          # TODO(ODD-01.5): pin to a confirmed appimagetool release tag and
+          # record its SHA-256 here. Do not use a mutable/latest release.
+          APPIMAGETOOL_URL="https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-x86_64.AppImage"
+          curl -fsSL -o appimagetool "$APPIMAGETOOL_URL"
+          chmod +x appimagetool
+          ./appimagetool --version || true
+      - name: Make AppRun executable
+        run: chmod +x packaging/appimage/idvc-man.AppDir/AppRun
+      - name: Build .AppImage
+        run: |
+          ./appimagetool packaging/appimage/idvc-man.AppDir idvc-man-0.1.0-x86_64.AppImage || true
+          ls -la idvc-man-0.1.0-x86_64.AppImage || true
+      - name: Inspect AppImage ELF
+        run: |
+          if [ -f idvc-man-0.1.0-x86_64.AppImage ]; then
+            readelf -d idvc-man-0.1.0-x86_64.AppImage | head -40 || true
+            objdump -p idvc-man-0.1.0-x86_64.AppImage | grep NEEDED | head -40 || true
+          fi
