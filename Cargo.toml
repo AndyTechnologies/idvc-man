@@ -27,7 +27,7 @@ directories = "5"
 
 # Infrastructure / adapters.
 ureq = { version = "2", default-features = false, features = ["tls"] }
-zip = "0.6"
+zip = "9.0"
 tempfile = "3"
 udev = { version = "0.9" }
 plist = { version = "1.2" }
