@@ -1,0 +1,18 @@
+[package]
+name = "iphone-domain"
+description = "idvc-man domain layer: core entities, value objects, invariants, and typed errors."
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+serde = { workspace = true, features = ["derive"] }
+serde_json = { workspace = true }
+thiserror = { workspace = true }
+time = { workspace = true }
+uuid = { workspace = true, features = ["v4", "serde"] }
+
+# Domain deliberately depends on NO GUI, NO native iOS tooling, and NO
+# OS-specific infrastructure. All external concerns are expressed through
+# ports defined here and implemented in `iphone-adapters`.
+
+[dev-dependencies]

@@ -1,0 +1,25 @@
+[package]
+name = "iphone-gpui"
+description = "idvc-man presentation layer: GPUI Kit desktop shell."
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+iphone-domain = { path = "../iphone-domain" }
+iphone-application = { path = "../iphone-application" }
+
+# GPUI Kit is intentionally optional and disabled by default during bootstrap.
+# It is enabled in ODD-01 after the GPUI Kit integration spike verifies the
+# exact version and feature set compatible with Rust 1.100.1.
+gpui-kit = { workspace = true, default-features = false, optional = true }
+
+[features]
+default = []
+# Enable GPUI Kit with its default engine (gpui-pre). The gpui-pre feature
+# pulls in the gpui engine crate, so --all-features compiles cleanly.
+gpui = ["dep:gpui-kit", "gpui-kit/gpui-pre"]
+
+# Presentation depends on application + domain only. Never place
+# authoritative safety logic exclusively in the UI.
+
+[dev-dependencies]

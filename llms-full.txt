@@ -1,0 +1,104 @@
+# idvc-man — full agent documentation index
+
+This file consolidates the most relevant documentation for agents working on
+`idvc-man`. It is intentionally not a full repository copy; it links to the
+authoritative sources.
+
+## Project description
+
+`idvc-man` is a native Linux desktop application for managing iPhones. The MVP
+v1.0.0 prioritizes data safety and reliability over feature quantity.
+
+## Core architecture
+
+Hexagonal / Ports and Adapters. Dependency rule points inward:
+
+```
+GPUI Presentation
+       |
+       v
+Application / Use Cases
+       |
+       v
+Domain
+
+Infrastructure Adapters ---> Domain Ports
+       |
+       v
+Native tools / HTTP / Filesystem / Linux
+```
+
+- `crates/iphone-domain` — core entities, value objects, invariants, typed
+  errors, safety policies. No GPUI, no native iOS tooling, no OS APIs.
+- `crates/iphone-application` — use cases, ports (traits), coordinator,
+  consent gate, device lock.
+- `crates/iphone-adapters` — native CLI, HTTP, filesystem, udev, host integration.
+- `crates/iphone-gpui` — presentation and user interaction only.
+- `app/desktop` — composition root (binary `idvc-man`).
+
+## MVP documentation
+
+- Canonical specification: `docs/specification/MVP-v1.0.0.md` (scope, functional
+  and non-functional requirements, security invariants, architecture, technology
+  choices, native dependencies, packaging, testing, exclusions, ODD phases,
+  acceptance criteria).
+- Source planning documents: `docs/specification/source/iphone-manager-mvp-v1-report.md`
+  and `...-v2.md` (preserved unmodified).
+
+## Security invariants
+
+- Explicit user authorization before every network operation.
+- Explicit confirmation before every destructive/potentially data-losing operation.
+- No silent `--erase`; no automatic destructive compensation; no automatic restore.
+- Native commands: explicit executable paths + structured argument lists, never `sh -c`.
+- Sanitized environment; no `sudo`/`apt`/`pacman`/`dnf` from the app flow.
+- No logging of backup contents, pairing records, credentials; sanitize UDID/serial.
+
+## Main technical decisions
+
+- Language: Rust 1.100.1+ (pinned via `rust-toolchain.toml`).
+- Desktop UI: GPUI Kit 1.1.0.
+- Architecture: Hexagonal / Ports and Adapters.
+- Testing: TDD (RED → GREEN → REFACTOR → VERIFY); deterministic fakes; no physical iPhone.
+- Packaging: `.deb` for Debian/Ubuntu (APT) + `.AppImage` portable (PackageKit optional).
+- Versioning: `0.MINOR.PATCH` during development; `1.0.0` after MVP acceptance gate.
+- `Cargo.lock` committed; dependency versions pinned intentionally.
+
+## Repository structure (top level)
+
+```
+AGENTS.md
+CHANGELOG.md
+CONTRIBUTING.md
+README.md
+SECURITY.md
+llms.txt
+llms-full.txt
+Cargo.toml
+rust-toolchain.toml
+rustfmt.toml
+.editorconfig
+.gitignore
+.gitattributes
+crates/           iphone-domain, iphone-application, iphone-adapters, iphone-gpui
+app/desktop       composition root binary
+packaging/        deb, appimage
+docs/             specification, architecture, development, phases
+odd/              ODD task documents
+tests/            fixtures, integration, e2e
+.github/          issue templates, PR template, workflows, dependabot
+```
+
+## Relevant documentation links
+
+- `docs/specification/MVP-v1.0.0.md` — canonical product specification
+- `docs/architecture/ARCHITECTURE.md` — architecture
+- `docs/architecture/DEPENDENCIES.md` — dependency decisions
+- `docs/development/TESTING.md` — testing strategy
+- `docs/development/WORKFLOW.md` — development workflow
+- `docs/development/PACKAGING.md` — packaging
+- `docs/development/VERSIONING.md` — versioning and SemVer
+- `AGENTS.md` — agent instructions (read before implementing)
+- `CONTRIBUTING.md` — contribution workflow
+- `SECURITY.md` — security policy
+- `CHANGELOG.md` — changelog

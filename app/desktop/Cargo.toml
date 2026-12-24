@@ -1,0 +1,20 @@
+[package]
+name = "idvc-man"
+description = "idvc-man desktop application — composition root."
+version = "0.1.0"
+edition = "2024"
+
+[[bin]]
+name = "idvc-man"
+path = "src/main.rs"
+
+[dependencies]
+iphone-domain = { path = "../../crates/iphone-domain" }
+iphone-application = { path = "../../crates/iphone-application" }
+iphone-adapters = { path = "../../crates/iphone-adapters" }
+iphone-gpui = { path = "../../crates/iphone-gpui" }
+
+# The desktop application is the composition root: it wires adapters into
+# use cases and presents them through GPUI.
+
+[dev-dependencies]

@@ -1,0 +1,29 @@
+[package]
+name = "iphone-adapters"
+description = "idvc-man infrastructure adapters: native CLI, HTTP, filesystem, udev."
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+iphone-domain = { path = "../iphone-domain" }
+iphone-application = { path = "../iphone-application" }
+serde = { workspace = true, features = ["derive"] }
+serde_json = { workspace = true }
+thiserror = { workspace = true }
+sha2 = { workspace = true }
+time = { workspace = true }
+uuid = { workspace = true, features = ["v4"] }
+tracing = { workspace = true }
+directories = { workspace = true }
+ureq = { workspace = true }
+zip = { workspace = true }
+tempfile = { workspace = true }
+udev = { workspace = true, optional = true }
+plist = { workspace = true, optional = true }
+
+[features]
+default = ["udev-backend", "plist-backend"]
+udev-backend = ["dep:udev"]
+plist-backend = ["dep:plist"]
+
+[dev-dependencies]

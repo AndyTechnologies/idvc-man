@@ -1,0 +1,38 @@
+name: Security concern
+description: Report a security concern through a restricted path (not public disclosure).
+title: "[security] <short description>"
+labels: ["security"]
+body:
+  - type: textarea
+    id: description
+    attributes:
+      label: Description
+      description: Describe the security concern and its potential impact.
+    validations:
+      required: true
+  - type: textarea
+    id: scope
+    attributes:
+      label: Scope
+      description: Which components, operations, or data are affected?
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce (if applicable)
+    validations:
+      required: false
+  - type: textarea
+    id: mitigation
+    attributes:
+      label: Suggested mitigation
+    validations:
+      required: false
+  - type: checkboxes
+    id: disclosure
+    attributes:
+      label: Disclosure preference
+      options:
+        - label: I understand this goes through a restricted reporting path, not public disclosure.
+          required: true

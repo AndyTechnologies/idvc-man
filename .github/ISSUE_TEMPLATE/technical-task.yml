@@ -1,0 +1,47 @@
+name: Technical task / architecture investigation
+description: Track a technical task or architectural investigation.
+title: "[tech] <short description>"
+labels: ["technical", "investigation"]
+body:
+  - type: textarea
+    id: objective
+    attributes:
+      label: Objective
+      description: What is being investigated or built, and why?
+    validations:
+      required: true
+  - type: textarea
+    id: context
+    attributes:
+      label: Context
+      description: Related clauses, specs, or prior ADRs.
+    validations:
+      required: false
+  - type: textarea
+    id: scope
+    attributes:
+      label: Scope
+      description: What is included and what is explicitly out of scope.
+    validations:
+      required: true
+  - type: textarea
+    id: acceptance
+    attributes:
+      label: Acceptance criteria
+      description: Concrete criteria that define done.
+    validations:
+      required: true
+  - type: textarea
+    id: risks
+    attributes:
+      label: Risks
+      description: Security, safety, or architectural risks.
+    validations:
+      required: false
+  - type: textarea
+    id: changelog
+    attributes:
+      label: Changelog impact
+      description: Any CHANGELOG impact.
+    validations:
+      required: false

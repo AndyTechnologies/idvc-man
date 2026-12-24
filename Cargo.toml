@@ -1,0 +1,44 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/iphone-domain",
+    "crates/iphone-application",
+    "crates/iphone-adapters",
+    "crates/iphone-gpui",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.100.1"
+
+[workspace.dependencies]
+# Core / domain — kept free of GUI, native iOS, and OS-specific dependencies.
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror = "1"
+sha2 = "0.10"
+time = { version = "0.3", features = ["serde"] }
+uuid = { version = "1", features = ["v4", "serde"] }
+tracing = "0.1"
+
+# Application layer.
+directories = "5"
+
+# Infrastructure / adapters.
+ureq = { version = "2", default-features = false, features = ["tls"] }
+zip = "0.6"
+tempfile = "3"
+udev = { version = "0.9" }
+plist = { version = "1.2" }
+
+# Presentation / GPUI.
+gpui-kit = { version = "1.1.0", default-features = false }
+
+# Development / testing.
+# insta = { version = "1" }
+# proptest = { version = "1" }
+
+[patch.crates-io]
+# Intentionally empty. Pin dependency versions through Cargo.lock; do not
+# patch crates unless an upstream issue requires it and is documented in an ADR.

@@ -1,0 +1,57 @@
+# --- Rust / Cargo ---
+target/
+Cargo.lock.bak
+*.rs.bak
+
+# --- Build outputs / binaries ---
+*.deb
+*.AppImage
+*.appimage
+appimage/
+pkg/
+
+# --- IDE / editor ---
+.idea/
+.vscode/
+*.swp
+*.swo
+*~
+.DS_Store
+
+# --- OS ---
+Thumbs.db
+ehthumbs.db
+
+# --- Local secrets / environment ---
+.env
+.env.local
+*.secret
+secrets.toml
+config/secrets.*
+
+# --- Logs ---
+*.log
+logs/
+
+# --- XDG application data (runtime state, not source) ---
+data/
+cache/
+state/
+
+# --- CodeGraph runtime data (local to each machine, never committed) ---
+.codegraph/*
+!.codegraph/.gitignore
+
+# --- Atl / agent tooling runtime caches ---
+.atl/*
+!.atl/.gitignore
+
+# --- Temporary / scratch ---
+tmp/
+*.tmp
+*.part
+
+# --- Compiled output (GPUI / native helpers) ---
+*.so
+*.dylib
+*.dll

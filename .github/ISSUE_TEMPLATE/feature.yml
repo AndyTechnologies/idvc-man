@@ -1,0 +1,68 @@
+name: Feature request
+description: Propose a new, independently reviewable feature for idvc-man.
+title: "[feat] <short description>"
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: objective
+    attributes:
+      label: Objective
+      description: What feature do you want, and why?
+    validations:
+      required: true
+  - type: textarea
+    id: context
+    attributes:
+      label: Context
+      description: Related product/architecture clauses, specs, or prior decisions.
+    validations:
+      required: false
+  - type: textarea
+    id: scope
+    attributes:
+      label: Scope
+      description: What is included and what is explicitly out of scope.
+    validations:
+      required: true
+  - type: textarea
+    id: requirements
+    attributes:
+      label: Requirements
+      description: Functional and non-functional requirements.
+    validations:
+      required: true
+  - type: textarea
+    id: acceptance
+    attributes:
+      label: Acceptance criteria
+      description: Concrete, testable criteria that define done.
+    validations:
+      required: true
+  - type: textarea
+    id: testing
+    attributes:
+      label: Testing requirements
+      description: How will this be tested (unit, integration, E2E, fakes)?
+    validations:
+      required: true
+  - type: textarea
+    id: dependencies
+    attributes:
+      label: Dependencies
+      description: New crates, native tools, or packages needed, with justification.
+    validations:
+      required: false
+  - type: textarea
+    id: risks
+    attributes:
+      label: Risks
+      description: Security, safety, or architectural risks and mitigations.
+    validations:
+      required: false
+  - type: textarea
+    id: changelog
+    attributes:
+      label: Changelog impact
+      description: What should appear in CHANGELOG.md Unreleased?
+    validations:
+      required: false

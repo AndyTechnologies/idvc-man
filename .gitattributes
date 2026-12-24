@@ -1,0 +1,7 @@
+* text=auto eol=lf
+
+*.rs linguist-language=Rust
+*.toml linguist-language=TOML
+*.md linguist-language=Markdown
+*.yml linguist-language=YAML
+*.json linguist-language=JSON

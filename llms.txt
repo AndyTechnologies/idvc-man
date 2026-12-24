@@ -1,0 +1,50 @@
+# idvc-man
+
+iPhone manager for Linux — native desktop application for managing iPhones.
+
+## Core architecture
+
+Hexagonal / Ports and Adapters. Dependency rule points inward:
+GPUI Presentation → Application / Use Cases → Domain ← Infrastructure Adapters
+← Native tools / HTTP / Filesystem / Linux.
+
+- Domain: `crates/iphone-domain` (entities, invariants, typed errors, safety policies).
+- Application: `crates/iphone-application` (use cases, ports, coordinator).
+- Adapters: `crates/iphone-adapters` (native CLI, HTTP, filesystem, udev).
+- GPUI: `crates/iphone-gpui` (presentation only).
+- Composition root: `app/desktop` (binary `idvc-man`).
+
+## MVP documentation
+
+- Canonical specification: `docs/specification/MVP-v1.0.0.md`.
+- Source planning documents: `docs/specification/source/`.
+
+## Security invariants
+
+- Explicit user authorization before every network operation.
+- Explicit confirmation before every destructive/potentially data-losing operation.
+- No silent `--erase`; no automatic destructive compensation; no automatic restore.
+- Native commands use explicit paths and structured argument lists (never `sh -c`).
+- No logging of backup contents, pairing records, or credentials.
+
+## Main technical decisions
+
+- Language: Rust 1.100.1+ (pinned).
+- UI: GPUI Kit 1.1.0.
+- Testing: TDD (RED → GREEN → REFACTOR → VERIFY), no physical iPhone required.
+- Packaging: `.deb` (Debian/Ubuntu, APT-resolved deps) + `.AppImage` (portable).
+- Version: `0.MINOR.PATCH` during initial development; `1.0.0` after MVP gate.
+
+## Relevant documentation links
+
+- `docs/specification/MVP-v1.0.0.md` — canonical product specification
+- `docs/architecture/ARCHITECTURE.md` — architecture
+- `docs/architecture/DEPENDENCIES.md` — dependency decisions
+- `docs/development/TESTING.md` — testing strategy
+- `docs/development/WORKFLOW.md` — development workflow
+- `docs/development/PACKAGING.md` — packaging
+- `docs/development/VERSIONING.md` — versioning and SemVer
+- `AGENTS.md` — agent instructions
+- `CONTRIBUTING.md` — contribution workflow
+- `SECURITY.md` — security policy
+- `CHANGELOG.md` — changelog
