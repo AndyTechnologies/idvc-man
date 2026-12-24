@@ -12,9 +12,9 @@ path = "src/main.rs"
 iphone-domain = { path = "../../crates/iphone-domain" }
 iphone-application = { path = "../../crates/iphone-application" }
 iphone-adapters = { path = "../../crates/iphone-adapters" }
-iphone-gpui = { path = "../../crates/iphone-gpui" }
 
 # The desktop application is the composition root: it wires adapters into
 # use cases and presents them through GPUI.
+# iphone-gpui is re-added when the presentation layer is wired in ODD-07.
 
 [dev-dependencies]
