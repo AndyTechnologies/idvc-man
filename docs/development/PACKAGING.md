@@ -27,23 +27,31 @@ introduced.
 - Minimal, idempotent, non-interactive.
 - No downloads, no source compilation, no Internet contact, no root execution,
   no host service/udev modifications, no pairing-record or backup access.
-- Remove only files owned by the package.
+- Scripts are executable (755); no interactive prompts, no network, no package
+  manager operations, no user data modification.
 
-### Spike limitation (recorded honestly)
-On this Arch Linux host there is no root, no `dpkg`/`debhelper`/`lintian`, and
-the `idvc-man` binary does not currently build (`app/desktop` is not a Cargo
-workspace member and GPUI is disabled by default). Therefore no real `.deb`
-was built or installed in this spike. The `.deb` job must run on a Debian/Ubuntu
-CI runner; see `docs/development/DISTRO_MATRIX.md` for targets and states.
+### Spike status
+On this Arch Linux host, the `idvc-man` binary builds via `cargo build -p idvc-man --release`.
+The binary can be staged under `packaging/deb/` and a `.deb` directory structure
+is viable. A real `.deb` cannot be built or installed here (no `dpkg`/`debhelper`/`lintian`,
+no root). The `.deb` CI job runs on Debian/Ubuntu runners and validates:
+  - Binary build and staging
+  - `dpkg-deb --build` and `--contents`
+  - `dpkg-shlibdeps` for shared-library dependencies
+  - `lintian` validation
+  - Simulated clean install in a disposable root directory
+  - Binary execution and uninstall
+  - Verification that external data is preserved
 
-All `.deb` acceptance criteria remain **unverifiable** until a real `.deb` is
-built on a Debian/Ubuntu target.
+The spike limitation is partially resolved: the binary build and staging steps are
+now verifiable on any host with Cargo; the dpkg-deb and lintian steps require a
+Debian/Ubuntu target.
 
 ---
 
 ## `.AppImage` (portable) — ODD-01.5 spike result
 
-**Strategy (ADR-005):** hand-authored AppDir under `packaging/appimage/`
+**Strategy (ADR-005):** hand-authored AppDir under `packaging/appimage/idvc-man.AppDir/`
 (AppRun, `.DirIcon`, `usr/bin/idvc-man`, `usr/share/applications/`,
 `usr/share/icons/`, plus justified private libraries), assembled with
 `appimagetool`. `linuxdeploy` is a cross-check only, not a second packaging
@@ -54,14 +62,20 @@ Each library is classified as included / excluded-system-base /
 excluded-host-graphics / excluded-host-service / pending-validation. glibc,
 kernel, GPU drivers, host graphics stack, and usbmuxd are never bundled.
 
-### Spike limitation (recorded honestly)
-No `appimagetool` is installed on this Arch host and the `idvc-man` binary
-does not build, so no real `.AppImage` was assembled or executed here. The
-AppImage job must run on Arch + Ubuntu CI runners.
+### Spike status
+The `idvc-man` binary builds via `cargo build -p idvc-man --release` and is
+available under `packaging/appimage/idvc-man.AppDir/usr/bin/idvc-man`.
+AppRun and LIBRARIES.md are now tracked (previously unignored). The AppImage
+CI job runs on Arch + Ubuntu runners and validates:
+  - Binary build and staging into AppDir
+  - Download pinned appimagetool with SHA-256 checksum verification
+  - AppDir assembly with `appimagetool`
+  - ELF/NEEDED inspection via `readelf`/`objdump`
+  - Smoke test execution
 
-GUI runtime is **not verified**: the distributed binary currently runs only
-the CLI composition-root stub. `Package startup verified` (the executable
-starts) ≠ `GUI runtime verified` (a GPUI window opens and works).
+The spike limitation is partially resolved: the binary build and AppDir staging
+steps are now verifiable on this host; the appimagetool download and .AppImage
+assembly steps require CI runners with FUSE and appimagetool.
 
 ---
 

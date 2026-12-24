@@ -56,3 +56,7 @@ tmp/
 *.so
 *.dylib
 *.dll
+
+# Staged binaries (built at package time, never versioned)
+packaging/deb/usr/bin/
+packaging/appimage/idvc-man.AppDir/usr/bin/

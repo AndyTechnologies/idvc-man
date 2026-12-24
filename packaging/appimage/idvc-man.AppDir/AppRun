@@ -1,0 +1,22 @@
+#!/bin/sh
+# AppRun — idvc-man AppImage entry point.
+# Resolves the AppDir location regardless of mount point (AppImage may be
+# mounted under a FUSE path that differs from the build-time path). No
+# host-dependent absolute paths are baked in.
+set -eu
+
+APPDIR="$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)"
+export APPDIR
+
+# Prepend the AppDir's private libs so app-owned libraries take precedence
+# over host equivalents only when explicitly bundled.
+if [ -d "${APPDIR}/usr/lib" ]; then
+  LD_LIBRARY_PATH="${APPDIR}/usr/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+  export LD_LIBRARY_PATH
+fi
+
+# Desktop integration hints (respected by AppImage runtime where supported).
+export DESKTOPFILE=idvc-man.desktop
+export APPLICATION_NAME=idvc-man
+
+exec "${APPDIR}/usr/bin/idvc-man" "$@"

@@ -1,0 +1,10 @@
+[package]
+name = "idvc-man-packaging-tooling"
+version = "0.1.0"
+edition = "2024"
+
+[lib]
+path = "src/packaging_metadata.rs"
+
+[dependencies]
+# No production dependencies — pure standard library validation.
