@@ -21,8 +21,11 @@ tempfile = { workspace = true }
 udev = { workspace = true, optional = true }
 plist = { workspace = true, optional = true }
 
+# Native-backend features are opt-in so the workspace compiles without
+# system libraries (libudev, libplist) during bootstrap. Activate them in
+# ODD-03/ODD-04 when native integration is implemented.
 [features]
-default = ["udev-backend", "plist-backend"]
+default = []
 udev-backend = ["dep:udev"]
 plist-backend = ["dep:plist"]
 

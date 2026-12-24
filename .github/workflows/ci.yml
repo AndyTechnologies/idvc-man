@@ -27,6 +27,8 @@ jobs:
         with:
           toolchain: 1.100.1
           components: rustfmt, clippy
+      - name: Install libudev-dev (needed by udev-sys backend)
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq libudev-dev
       - name: Cache Cargo registry
         uses: actions/cache@5a3ec84eff668545956fd18022155c47e93e2684 # v4.2.3
         with:
@@ -55,6 +57,8 @@ jobs:
         uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master HEAD at bootstrap; review pin periodically
         with:
           toolchain: 1.100.1
+      - name: Install libudev-dev (needed by udev-sys backend)
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq libudev-dev
       - name: Cache Cargo registry
         uses: actions/cache@5a3ec84eff668545956fd18022155c47e93e2684 # v4.2.3
         with:
