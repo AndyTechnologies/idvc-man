@@ -78,3 +78,41 @@ impl Device {
         matches!(self.state, DeviceState::Connected | DeviceState::Paired)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn product_type_rejects_empty() {
+        assert!(ProductType::new(String::new()).is_err());
+    }
+
+    #[test]
+    fn product_type_accepts_valid() {
+        let pt = ProductType::new("iPhone15,2".into()).unwrap();
+        assert_eq!(pt.0, "iPhone15,2");
+    }
+
+    #[test]
+    fn device_is_usable_when_connected_or_paired() {
+        let pt = ProductType::new("iPhone15,2".into()).unwrap();
+        let build = FirmwareBuild("22A339".into());
+        let connected = Device::new(
+            pt.clone(),
+            "18.0".into(),
+            build.clone(),
+            DeviceState::Connected,
+        );
+        let paired = Device::new(
+            pt.clone(),
+            "18.0".into(),
+            build.clone(),
+            DeviceState::Paired,
+        );
+        let disconnected = Device::new(pt, "18.0".into(), build, DeviceState::Disconnected);
+        assert!(connected.is_usable());
+        assert!(paired.is_usable());
+        assert!(!disconnected.is_usable());
+    }
+}
