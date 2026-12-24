@@ -124,3 +124,20 @@ impl RestorePort for RestoreAdapter {
         ))
     }
 }
+
+stub_port!(DeviceInfoAdapter);
+impl DeviceInfoPort for DeviceInfoAdapter {
+    fn identify_device(&self, _device_id: &iphone_domain::DeviceId) -> Result<Device, PortError> {
+        Err(PortError::NotImplemented("device info not wired".into()))
+    }
+}
+
+stub_port!(PairingAdapter);
+impl PairingPort for PairingAdapter {
+    fn request_pairing(&self, _device_id: &iphone_domain::DeviceId) -> Result<(), PortError> {
+        Err(PortError::NotImplemented("pairing not wired".into()))
+    }
+    fn pairing_status(&self, _device_id: &iphone_domain::DeviceId) -> Result<bool, PortError> {
+        Err(PortError::NotImplemented("pairing status not wired".into()))
+    }
+}

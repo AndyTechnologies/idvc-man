@@ -4,40 +4,41 @@
 //! through GPUI. No safety logic lives here exclusively.
 
 use iphone_adapters::{
-    BackupAdapter, BackupCatalogAdapter, BackupInspectionAdapter,
-    DestructiveApprovalAdapter, DeviceAdapter, FirmwareCatalogAdapter,
-    FirmwareDownloader, FilesystemAdapter, HostIntegration, IpswInspector,
-    NetworkConsentAdapter, OperationJournalAdapter, ProcessRunner,
-    RestoreAdapter, SystemClock, UsbEventsAdapter,
+    BackupAdapter, BackupCatalogAdapter, BackupInspectionAdapter, DestructiveApprovalAdapter,
+    DeviceAdapter, DeviceInfoAdapter, FilesystemAdapter, FirmwareCatalogAdapter,
+    FirmwareDownloader, HostIntegration, IpswInspector, NetworkConsentAdapter,
+    OperationJournalAdapter, PairingAdapter, ProcessRunner, RestoreAdapter, SystemClock,
+    TrustedExecutableRegistry, UsbEventsAdapter,
 };
 use iphone_application::coordinator::Coordinator;
 use iphone_domain::{OperationId, OperationRisk};
 
 fn main() {
     let clock = SystemClock;
-    let operation_journal = OperationJournalAdapter::default();
+    let operation_journal = OperationJournalAdapter;
+    let registry = TrustedExecutableRegistry::new();
     let coordinator = Coordinator::new(
-        DeviceAdapter::new(),
-        DeviceAdapter::new(),
-        DeviceAdapter::new(),
-        BackupAdapter::new(),
-        BackupInspectionAdapter::default(),
-        BackupCatalogAdapter::default(),
-        FirmwareCatalogAdapter::default(),
+        DeviceAdapter,
+        DeviceInfoAdapter,
+        PairingAdapter,
+        BackupAdapter,
+        BackupInspectionAdapter,
+        BackupCatalogAdapter,
+        FirmwareCatalogAdapter,
         FirmwareDownloader::new(std::path::PathBuf::from("cache/firmware")),
-        IpswInspector::new(),
-        RestoreAdapter::default(),
-        ProcessRunner::new(),
-        FilesystemAdapter::default(),
-        UsbEventsAdapter::default(),
-        NetworkConsentAdapter::default(),
-        DestructiveApprovalAdapter::default(),
+        IpswInspector,
+        RestoreAdapter,
+        ProcessRunner::new(registry),
+        FilesystemAdapter,
+        UsbEventsAdapter,
+        NetworkConsentAdapter,
+        DestructiveApprovalAdapter,
         clock,
         operation_journal,
     );
     let _ = coordinator;
     let _op = OperationId::new();
     let _risk = OperationRisk::ReadOnly;
-    let _host = HostIntegration::new();
+    let _host = HostIntegration;
     println!("idvc-man composition root initialized (stub).");
 }

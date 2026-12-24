@@ -13,11 +13,9 @@ thiserror = { workspace = true }
 sha2 = { workspace = true }
 time = { workspace = true }
 uuid = { workspace = true, features = ["v4"] }
-tracing = { workspace = true }
-directories = { workspace = true }
+
+# Infrastructure / adapters.
 ureq = { workspace = true }
-zip = { workspace = true }
-tempfile = { workspace = true }
 udev = { workspace = true, optional = true }
 plist = { workspace = true, optional = true }
 
