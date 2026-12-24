@@ -11,8 +11,6 @@
 #![allow(dead_code)]
 #![allow(unused_imports)]
 
-pub mod components;
 pub mod views;
 
-pub use components::*;
 pub use views::*;

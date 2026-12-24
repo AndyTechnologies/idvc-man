@@ -8,7 +8,6 @@ edition = "2024"
 iphone-domain = { path = "../iphone-domain" }
 serde = { workspace = true, features = ["derive"] }
 thiserror = { workspace = true }
-tracing = { workspace = true }
 time = { workspace = true }
 uuid = { workspace = true, features = ["v4"] }
 

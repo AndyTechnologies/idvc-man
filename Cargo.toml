@@ -5,12 +5,8 @@ members = [
     "crates/iphone-application",
     "crates/iphone-adapters",
     "crates/iphone-gpui",
+    "app/desktop",
 ]
-
-[workspace.package]
-version = "0.1.0"
-edition = "2024"
-rust-version = "1.100.1"
 
 [workspace.dependencies]
 # Core / domain — kept free of GUI, native iOS, and OS-specific dependencies.
