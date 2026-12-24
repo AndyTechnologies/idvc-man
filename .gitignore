@@ -7,8 +7,9 @@ Cargo.lock.bak
 *.deb
 *.AppImage
 *.appimage
-appimage/
 pkg/
+# Tracked: AppDir sources for packaging spike (do not ignore packaging/appimage/)
+!packaging/appimage/
 
 # --- IDE / editor ---
 .idea/
