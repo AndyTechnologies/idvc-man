@@ -1,0 +1,10 @@
+[Desktop Entry]
+Name=idvc-man
+GenericName=iPhone Manager
+Comment=Manage iPhones from Linux (native desktop application)
+Exec=idvc-man
+Icon=idvc-man
+Terminal=false
+Type=Application
+Categories=Utility;System;
+StartupNotify=true
