@@ -17,7 +17,7 @@ pub enum ConsentGrant {
     Network(String), // custom scope
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct ApprovalToken {
     pub id: Uuid,
     pub operation_id: Uuid,
@@ -29,7 +29,7 @@ pub struct ApprovalToken {
 
 impl ApprovalToken {
     pub fn is_valid(&self, now: OffsetDateTime) -> bool {
-        !self.revoked && now <= self.expires_at
+        !self.revoked && now < self.expires_at
     }
 }
 
@@ -69,8 +69,9 @@ mod tests {
     }
 
     #[test]
-    fn token_is_valid_at_exact_expiry() {
+    fn token_is_invalid_at_exact_expiry() {
+        // Security rule: now == expires_at => expired (fail closed).
         let t = token(Duration::seconds(60), false);
-        assert!(t.is_valid(t.expires_at));
+        assert!(!t.is_valid(t.expires_at));
     }
 }
