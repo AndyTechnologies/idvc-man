@@ -46,3 +46,25 @@
     state FSM/journal, lock release on success and failure).
   - `crates/iphone-adapters/src/process_runner.rs`: implements `run_tool()` via
     `TrustedExecutableRegistry`.
+- ODD-02 security hardening (issue #8, PR #9 continuation):
+  - `crates/iphone-domain/src/consent.rs`: `ConsentScope` validated against a
+    closed set of recognized scopes (rejects arbitrary scopes such as
+    `Network("...")`); `ConsentGrant::is_granted_by()` ties each grant to an
+    exact scope; `ApprovalToken` carries `device_id` for device binding.
+  - `crates/iphone-application/src/policy.rs`: `DefaultConsentGate::token_valid()`
+    now validates revocation, expiry (`now < expires_at`), `operation_id`,
+    `device_id`, AND that each required grant authorizes the token's scope
+    (fail closed); `required_grants()` exposes grants per `OperationRisk`.
+  - `crates/iphone-application/src/policy.rs`: `DeviceLock` rewritten with
+    interior mutability (`Mutex<HashSet<DeviceId>>`) for thread safety and
+    correct RAII `DeviceLockGuard` (auto-release on drop/panic); `with_lock()`
+    runs a closure while holding the lock without borrow conflicts.
+  - `crates/iphone-application/src/coordinator.rs`: `execute_mutating_operation()`
+    verifies operation-device binding before any port/side effect; uses
+    `DeviceLockGuard`/RAII lock release; transitions through
+    WaitingForConsent → WaitingForConfirmation → Running → Verifying → Succeeded
+    (or Failed), journaling each terminal outcome; fails closed on missing or
+    insufficient consent.
+  - `crates/iphone-domain/src/operation.rs`: FSM now permits Preflight→Failed,
+    WaitingForConsent→Failed, WaitingForConfirmation→Failed for coherent
+    terminal states on rejection paths.
