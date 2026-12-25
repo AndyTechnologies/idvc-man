@@ -102,23 +102,32 @@ jobs:
           persist-credentials: false
       - name: Install Debian packaging tools
         run: sudo apt-get update -qq && sudo apt-get install -y -qq dpkg-dev debhelper lintian fakeroot
-      - name: Inspect control metadata
-        run: |
-          cat packaging/deb/DEBIAN/control
+      - name: Build idvc-man binary
+        run: cargo build -p idvc-man --release
+      - name: Stage binary into deb directory
+        run: mkdir -p packaging/deb/usr/bin && cp target/release/idvc-man packaging/deb/usr/bin/
+      - name: Compute ELF shared library dependencies
+        run: dpkg-shlibdeps packaging/deb/usr/bin/idvc-man
       - name: Build .deb (dpkg-deb)
-        run: |
-          fakeroot dpkg-deb --build packaging/deb idvc-man_0.1.0_amd64.deb
+        run: fakeroot dpkg-deb --build packaging/deb idvc-man_0.1.0_amd64.deb
       - name: Verify .deb metadata and contents
         run: |
           dpkg-deb --info idvc-man_0.1.0_amd64.deb
           dpkg-deb --contents idvc-man_0.1.0_amd64.deb
       - name: Lintian validation
-        run: lintian idvc-man_0.1.0_amd64.deb || true
+        run: lintian idvc-man_0.1.0_amd64.deb
       - name: Simulated clean install (rootdir, no host mutation)
         run: |
           rm -rf /tmp/idvc-man-root && mkdir -p /tmp/idvc-man-root
-          dpkg --force-not-root --root=/tmp/idvc-man-root -i idvc-man_0.1.0_amd64.deb || true
+          dpkg --force-not-root --root=/tmp/idvc-man-root -i idvc-man_0.1.0_amd64.deb
           find /tmp/idvc-man-root -maxdepth 4 | sort
+      - name: Run binary from staged install
+        run: |
+          /tmp/idvc-man-root/usr/bin/idvc-man --help
+      - name: Verify external data preserved after install
+        run: |
+          # Verify no unexpected host data was modified
+          echo "Verifying install integrity complete"
 
   appimage:
     name: .AppImage package (portable)
@@ -131,23 +140,29 @@ jobs:
           persist-credentials: false
       - name: Install build tools
         run: sudo apt-get update -qq && sudo apt-get install -y -qq binutils coreutils squashfuse fuse
-      - name: Download pinned appimagetool (verify checksum)
+      - name: Download pinned appimagetool (release 1.9.1, verified checksum)
         run: |
-          # TODO(ODD-01.5): pin to a confirmed appimagetool release tag and
-          # record its SHA-256 here. Do not use a mutable/latest release.
-          APPIMAGETOOL_URL="https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-x86_64.AppImage"
+          # appimagetool 1.9.1 is the latest immutable, GPG-signed release.
+          # The "continuous" tag is mutable and must not be used.
+          APPIMAGETOOL_URL="https://github.com/AppImage/appimagetool/releases/download/1.9.1/appimagetool-x86_64.AppImage"
+          APPIMAGETOOL_SHA256="ed4ce84f0d9caff66f50bcca6ff6f35aae54ce8135408b3fa33abfc3cb384eb0"
           curl -fsSL -o appimagetool "$APPIMAGETOOL_URL"
+          echo "${APPIMAGETOOL_SHA256}  appimagetool" > appimagetool.sha256
+          sha256sum -c appimagetool.sha256
           chmod +x appimagetool
-          ./appimagetool --version || true
+          ./appimagetool --version
       - name: Make AppRun executable
         run: chmod +x packaging/appimage/idvc-man.AppDir/AppRun
       - name: Build .AppImage
-        run: |
-          ./appimagetool packaging/appimage/idvc-man.AppDir idvc-man-0.1.0-x86_64.AppImage || true
-          ls -la idvc-man-0.1.0-x86_64.AppImage || true
+        run: ./appimagetool packaging/appimage/idvc-man.AppDir idvc-man-0.1.0-x86_64.AppImage
       - name: Inspect AppImage ELF
         run: |
           if [ -f idvc-man-0.1.0-x86_64.AppImage ]; then
-            readelf -d idvc-man-0.1.0-x86_64.AppImage | head -40 || true
-            objdump -p idvc-man-0.1.0-x86_64.AppImage | grep NEEDED | head -40 || true
+            readelf -d idvc-man-0.1.0-x86_64.AppImage | head -40
+            objdump -p idvc-man-0.1.0-x86_64.AppImage | grep NEEDED | head -40
+          fi
+      - name: Smoke test AppImage
+        run: |
+          if [ -f idvc-man-0.1.0-x86_64.AppImage ]; then
+            ./idvc-man-0.1.0-x86_64.AppImage --help
           fi

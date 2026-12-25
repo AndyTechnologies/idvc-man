@@ -3530,10 +3530,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "idvc-man-packaging-tooling"
-version = "0.1.0"
-
-[[package]]
 name = "ignore"
 version = "0.4.35"
 source = "registry+https://github.com/rust-lang/crates.io-index"

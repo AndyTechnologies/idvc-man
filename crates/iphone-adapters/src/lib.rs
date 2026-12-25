@@ -22,7 +22,6 @@ pub mod firmware_downloader;
 pub mod host_integration;
 pub mod http_client;
 pub mod ipsw_inspector;
-pub mod packaging_metadata;
 pub mod process_runner;
 pub mod stub_adapters;
 
@@ -32,6 +31,5 @@ pub use firmware_downloader::*;
 pub use host_integration::*;
 pub use http_client::*;
 pub use ipsw_inspector::*;
-pub use packaging_metadata::*;
 pub use process_runner::*;
 pub use stub_adapters::*;

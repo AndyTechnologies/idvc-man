@@ -1,10 +1,10 @@
 [Desktop Entry]
 Name=idvc-man
-GenericName=iPhone Manager
-Comment=Manage iPhones from Linux (native desktop application)
+GenericName=iPhone Manager (CLI stub)
+Comment=Experimental iPhone manager command-line stub (packaging spike). No GPUI window yet.
 Exec=idvc-man
 Icon=idvc-man
-Terminal=false
+Terminal=true
 Type=Application
 Categories=Utility;System;
-StartupNotify=true
+NoDisplay=true

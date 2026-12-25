@@ -6,7 +6,6 @@ members = [
     "crates/iphone-adapters",
     "crates/iphone-gpui",
     "app/desktop",
-    "packaging/tooling",
 ]
 
 [workspace.dependencies]
