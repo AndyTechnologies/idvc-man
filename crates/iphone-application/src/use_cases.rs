@@ -3,22 +3,22 @@
 //! Each use case is a trait so application logic stays independent of
 //! concrete adapters. Implementations live in `coordinator`.
 
-use iphone_domain::{Backup, Device, Firmware, OperationId};
+use iphone_domain::{Backup, Device, DeviceId, Firmware, OperationId};
 
 pub trait WatchForDevices {
     fn execute(&self) -> Result<Vec<Device>, crate::ports::PortError>;
 }
 
 pub trait IdentifyDevice {
-    fn execute(&self, device_id: &OperationId) -> Result<Device, crate::ports::PortError>;
+    fn execute(&self, device_id: &DeviceId) -> Result<Device, crate::ports::PortError>;
 }
 
 pub trait PairDevice {
-    fn execute(&self, device_id: &OperationId) -> Result<(), crate::ports::PortError>;
+    fn execute(&self, device_id: &DeviceId) -> Result<(), crate::ports::PortError>;
 }
 
 pub trait CreateBackup {
-    fn execute(&self, device_id: &OperationId) -> Result<Backup, crate::ports::PortError>;
+    fn execute(&self, device_id: &DeviceId) -> Result<Backup, crate::ports::PortError>;
 }
 
 pub trait ListManagedBackups {
@@ -30,11 +30,8 @@ pub trait InspectExternalBackup {
 }
 
 pub trait RestoreBackup {
-    fn execute(
-        &self,
-        device_id: &OperationId,
-        backup: &Backup,
-    ) -> Result<(), crate::ports::PortError>;
+    fn execute(&self, device_id: &DeviceId, backup: &Backup)
+    -> Result<(), crate::ports::PortError>;
 }
 
 pub trait ListFirmwareForDevice {
@@ -52,7 +49,7 @@ pub trait DownloadAndVerifyIpsw {
 pub trait PreflightFirmwareUpdate {
     fn execute(
         &self,
-        device_id: &OperationId,
+        device_id: &DeviceId,
         firmware: &Firmware,
     ) -> Result<(), crate::ports::PortError>;
 }
@@ -60,13 +57,13 @@ pub trait PreflightFirmwareUpdate {
 pub trait ExecuteNonErasingUpdate {
     fn execute(
         &self,
-        device_id: &OperationId,
+        device_id: &DeviceId,
         firmware: &Firmware,
     ) -> Result<(), crate::ports::PortError>;
 }
 
 pub trait RecoverFailedUpdate {
-    fn execute(&self, device_id: &OperationId) -> Result<(), crate::ports::PortError>;
+    fn execute(&self, device_id: &DeviceId) -> Result<(), crate::ports::PortError>;
 }
 
 pub trait GetOperationHistory {
