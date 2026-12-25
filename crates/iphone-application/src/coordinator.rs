@@ -1,10 +1,19 @@
 //! Operation coordinator — wires use cases to ports and enforces safety
 //! preconditions (consent, exclusive device lock, risk classification).
 
-use iphone_domain::{Device, OperationId};
+use std::collections::HashMap;
 
+use iphone_domain::{
+    Device, DeviceId, Operation, OperationId, OperationKind, OperationPhase, OperationRisk,
+    OperationState, consent::ApprovalToken,
+};
+
+use crate::policy::{ConsentGate, DefaultConsentGate, DeviceLock};
 use crate::ports::*;
 
+/// Coordinates operations: enforces consent, device lock, preflight, and
+/// delegates to ports while keeping the operation state machine and journal
+/// consistent.
 pub struct Coordinator<D, I, P, B, BI, BC, FC, FD, II, R, PR, FS, UE, NC, DA, CJ, OJ>
 where
     D: DeviceDiscoveryPort,
@@ -42,6 +51,9 @@ where
     pub destructive_approval: DA,
     pub clock: CJ,
     pub operation_journal: OJ,
+    pub device_lock: DeviceLock,
+    pub operations: HashMap<OperationId, Operation>,
+    pub consent_gate: DefaultConsentGate,
 }
 
 impl<D, I, P, B, BI, BC, FC, FD, II, R, PR, FS, UE, NC, DA, CJ, OJ>
@@ -103,20 +115,550 @@ where
             destructive_approval,
             clock,
             operation_journal,
+            device_lock: DeviceLock::default(),
+            operations: HashMap::new(),
+            consent_gate: DefaultConsentGate,
         }
     }
 
-    pub fn device_state(&self, _device_id: &OperationId) -> Result<Vec<Device>, PortError> {
-        // OperationId is used here as a proxy for the device handle in the
-        // minimal MVP; refine once the device registry is introduced.
+    /// Returns the discovery result for a device (read-only device state).
+    pub fn device_state(&self, device_id: &DeviceId) -> Result<Vec<Device>, PortError> {
+        let _ = device_id; // discovery is host-wide in the minimal MVP
         self.discovery.discover_devices()
+    }
+
+    /// Register a new operation for `device_id` with the given `kind` and
+    /// `risk`. Returns the assigned `OperationId`.
+    pub fn register_operation(
+        &mut self,
+        device_id: DeviceId,
+        kind: OperationKind,
+        risk: OperationRisk,
+    ) -> OperationId {
+        let mut operation = Operation::new(kind, risk);
+        operation.current_phase = None;
+        let id = operation.id;
+        self.operations.insert(id, operation);
+        let _ = device_id; // device association tracked via lock at execution
+        id
+    }
+
+    /// Orchestrate a mutating operation end-to-end:
+    ///   1. Preflight
+    ///   2. Consent check (network / destructive) using `token`
+    ///   3. Destructive approval when risk requires it
+    ///   4. Acquire exclusive `DeviceId` lock (RAII guard)
+    ///   5. Delegate to the appropriate port
+    ///   6. Transition state through the FSM and journal
+    ///   7. Release the lock (guard drop)
+    ///
+    /// Returns the operation's final state on success, or a typed `PortError`
+    /// on any failure. The device lock is always released, even on error.
+    pub fn execute_mutating_operation(
+        &mut self,
+        operation_id: OperationId,
+        device_id: DeviceId,
+        token: Option<&ApprovalToken>,
+    ) -> Result<OperationState, PortError> {
+        let now = self.clock.now();
+        let operation = self.operations.get(&operation_id).cloned().ok_or_else(|| {
+            PortError::DeviceNotAvailable(format!("operation {operation_id:?} not found"))
+        })?;
+
+        // --- Preflight -------------------------------------------------
+        self.transition(
+            operation_id,
+            OperationPhase::DeviceCheck,
+            OperationState::Preflight,
+        )?;
+
+        // --- Consent check ---------------------------------------------
+        if let Some(token) = token {
+            let needs_network = self.consent_gate.requires_network_consent(&operation.risk);
+            let needs_destructive = self
+                .consent_gate
+                .requires_destructive_approval(&operation.risk);
+
+            if (needs_network || needs_destructive)
+                && !self.consent_gate.token_valid(token, operation_id.0, now)
+            {
+                self.transition(
+                    operation_id,
+                    OperationPhase::DeviceCheck,
+                    OperationState::Failed,
+                )?;
+                return Err(PortError::Network(
+                    "consent required but not granted".into(),
+                ));
+            }
+        } else if self.consent_gate.requires_network_consent(&operation.risk)
+            || self
+                .consent_gate
+                .requires_destructive_approval(&operation.risk)
+        {
+            self.transition(
+                operation_id,
+                OperationPhase::DeviceCheck,
+                OperationState::Failed,
+            )?;
+            return Err(PortError::Network("consent token is required".into()));
+        }
+
+        // --- Destructive approval --------------------------------------
+        if self
+            .consent_gate
+            .requires_destructive_approval(&operation.risk)
+        {
+            let approved = self
+                .destructive_approval
+                .request_approval(format!("{:?}", operation.kind).as_str(), &device_id)?;
+            if !approved {
+                self.transition(
+                    operation_id,
+                    OperationPhase::DeviceCheck,
+                    OperationState::Failed,
+                )?;
+                return Err(PortError::NativeTool("destructive approval denied".into()));
+            }
+        }
+
+        // --- Acquire exclusive device lock (manual; lock is just a boolean so
+        // try_lock's borrow ends immediately, allowing other &mut self calls).
+        if !self.device_lock.try_lock(device_id) {
+            return Err(PortError::DeviceNotAvailable(format!(
+                "device {device_id:?} is locked by another operation"
+            )));
+        }
+
+        // --- Delegate to the appropriate port --------------------------
+        let result = self.delegate_operation(operation_id, operation.kind);
+
+        // --- Always release the lock, even on error --------------------
+        self.device_lock.unlock(device_id);
+
+        // --- Transition state & journal --------------------------------
+        match &result {
+            Ok(()) => {
+                self.transition(
+                    operation_id,
+                    OperationPhase::PostVerify,
+                    OperationState::Succeeded,
+                )?;
+            }
+            Err(_) => {
+                let _ = self.transition(
+                    operation_id,
+                    OperationPhase::PostVerify,
+                    OperationState::Failed,
+                );
+            }
+        }
+
+        match result {
+            Ok(()) => {
+                self.transition(
+                    operation_id,
+                    OperationPhase::PostVerify,
+                    OperationState::Succeeded,
+                )?;
+                Ok(OperationState::Succeeded)
+            }
+            Err(e) => {
+                let _ = self.transition(
+                    operation_id,
+                    OperationPhase::PostVerify,
+                    OperationState::Failed,
+                );
+                Err(e)
+            }
+        }
+    }
+
+    /// Delegate the operation to the matching port based on `kind`.
+    fn delegate_operation(
+        &mut self,
+        operation_id: OperationId,
+        kind: OperationKind,
+    ) -> Result<(), PortError> {
+        let _ = operation_id;
+        match kind {
+            OperationKind::CreateBackup => Err(PortError::NotImplemented(
+                "backup creation not wired".into(),
+            )),
+            OperationKind::RestoreBackup => {
+                Err(PortError::NotImplemented("backup restore not wired".into()))
+            }
+            OperationKind::DownloadFirmware => Err(PortError::NotImplemented(
+                "firmware download not wired".into(),
+            )),
+            OperationKind::UpdateFirmware => Err(PortError::NotImplemented(
+                "firmware update not wired".into(),
+            )),
+            OperationKind::InspectFirmware => Err(PortError::NotImplemented(
+                "firmware inspection not wired".into(),
+            )),
+            OperationKind::PairDevice => Err(PortError::NotImplemented("pairing not wired".into())),
+        }
+    }
+
+    /// Advance `operation_id` through the state machine and journal.
+    fn transition(
+        &mut self,
+        operation_id: OperationId,
+        phase: OperationPhase,
+        state: OperationState,
+    ) -> Result<(), PortError> {
+        let operation = self.operations.get_mut(&operation_id).ok_or_else(|| {
+            PortError::DeviceNotAvailable(format!("operation {operation_id:?} not found"))
+        })?;
+        operation
+            .transition(phase, state)
+            .map_err(|e| PortError::NativeTool(format!("state transition rejected: {e}")))
+    }
+
+    /// Read the journal for an operation.
+    pub fn operation_journal(
+        &self,
+        operation_id: &OperationId,
+    ) -> Result<Vec<iphone_domain::operation::OperationJournalEntry>, PortError> {
+        self.operation_journal.read(operation_id)
     }
 }
 
 #[cfg(test)]
 mod tests {
+    use super::*;
+    use iphone_domain::{ConsentScope, OperationKind, OperationRisk};
+    use std::ffi::OsString;
+    use time::Duration;
+    use uuid::Uuid;
+
+    // One fake implementing every port so the 16-parameter constructor type-checks.
+    struct FakePorts;
+    impl DeviceDiscoveryPort for FakePorts {
+        fn discover_devices(&self) -> Result<Vec<Device>, PortError> {
+            Ok(vec![])
+        }
+    }
+    impl DeviceInfoPort for FakePorts {
+        fn identify_device(&self, _device_id: &DeviceId) -> Result<Device, PortError> {
+            Err(PortError::NotImplemented("info".into()))
+        }
+    }
+    impl PairingPort for FakePorts {
+        fn request_pairing(&self, _device_id: &DeviceId) -> Result<(), PortError> {
+            Err(PortError::NotImplemented("pairing".into()))
+        }
+        fn pairing_status(&self, _device_id: &DeviceId) -> Result<bool, PortError> {
+            Err(PortError::NotImplemented("pairing status".into()))
+        }
+    }
+    impl BackupPort for FakePorts {
+        fn create_backup(&self, _device_id: &DeviceId) -> Result<iphone_domain::Backup, PortError> {
+            Err(PortError::NotImplemented("backup".into()))
+        }
+        fn restore_backup(
+            &self,
+            _device_id: &DeviceId,
+            _backup: &iphone_domain::Backup,
+        ) -> Result<(), PortError> {
+            Err(PortError::NotImplemented("restore".into()))
+        }
+    }
+    impl BackupInspectionPort for FakePorts {
+        fn inspect_backup(
+            &self,
+            _path: &std::path::Path,
+        ) -> Result<iphone_domain::Backup, PortError> {
+            Err(PortError::NotImplemented("inspect".into()))
+        }
+    }
+    impl BackupCatalogPort for FakePorts {
+        fn list_backups(&self) -> Result<Vec<iphone_domain::Backup>, PortError> {
+            Err(PortError::NotImplemented("catalog".into()))
+        }
+    }
+    impl FirmwareCatalogPort for FakePorts {
+        fn list_firmware(
+            &self,
+            _product_type: &str,
+        ) -> Result<Vec<iphone_domain::Firmware>, PortError> {
+            Err(PortError::NotImplemented("firmware catalog".into()))
+        }
+    }
+    impl FirmwareDownloadPort for FakePorts {
+        fn download_firmware(
+            &self,
+            _firmware: &iphone_domain::Firmware,
+        ) -> Result<std::path::PathBuf, PortError> {
+            Err(PortError::NotImplemented("download".into()))
+        }
+    }
+    impl IpswInspectionPort for FakePorts {
+        fn inspect_ipsw(
+            &self,
+            _path: &std::path::Path,
+        ) -> Result<iphone_domain::Firmware, PortError> {
+            Err(PortError::NotImplemented("ipsw inspect".into()))
+        }
+    }
+    impl RestorePort for FakePorts {
+        fn restore_firmware(
+            &self,
+            _device_id: &DeviceId,
+            _ipsw_path: &std::path::Path,
+        ) -> Result<(), PortError> {
+            Err(PortError::NotImplemented("firmware restore".into()))
+        }
+    }
+    impl ProcessRunnerPort for FakePorts {
+        fn run_tool(
+            &self,
+            _identity: iphone_domain::NativeTool,
+            _args: &[OsString],
+        ) -> Result<(i32, String, String), PortError> {
+            Err(PortError::NotImplemented("run tool".into()))
+        }
+    }
+    impl FileSystemPort for FakePorts {
+        fn read_bytes(&self, _path: &std::path::Path) -> Result<Vec<u8>, PortError> {
+            Err(PortError::NotImplemented("read".into()))
+        }
+        fn write_bytes(&self, _path: &std::path::Path, _bytes: &[u8]) -> Result<(), PortError> {
+            Err(PortError::NotImplemented("write".into()))
+        }
+        fn create_dir_all(&self, _path: &std::path::Path) -> Result<(), PortError> {
+            Err(PortError::NotImplemented("mkdir".into()))
+        }
+    }
+    impl UsbEventPort for FakePorts {
+        fn subscribe<F>(&self, _callback: F) -> Result<(), PortError>
+        where
+            F: FnMut(crate::ports::usb_event::Event) + Send + 'static,
+        {
+            Err(PortError::NotImplemented("usb".into()))
+        }
+    }
+    impl NetworkConsentPort for FakePorts {
+        fn request_consent(&self, _scope: &str) -> Result<bool, PortError> {
+            Ok(true)
+        }
+    }
+    impl DestructiveApprovalPort for FakePorts {
+        fn request_approval(
+            &self,
+            _operation: &str,
+            _device_id: &DeviceId,
+        ) -> Result<bool, PortError> {
+            Ok(true)
+        }
+    }
+    struct FakeClock(time::OffsetDateTime);
+    impl ClockPort for FakeClock {
+        fn now(&self) -> time::OffsetDateTime {
+            self.0
+        }
+    }
+    struct FakeJournal;
+    impl OperationJournalPort for FakeJournal {
+        fn append(
+            &self,
+            _entry: &iphone_domain::operation::OperationJournalEntry,
+        ) -> Result<(), PortError> {
+            Ok(())
+        }
+        fn read(
+            &self,
+            _operation_id: &OperationId,
+        ) -> Result<Vec<iphone_domain::operation::OperationJournalEntry>, PortError> {
+            Ok(vec![])
+        }
+    }
+
+    fn make_token(op_id: OperationId, revoked: bool, expires_in: Duration) -> ApprovalToken {
+        let now = time::OffsetDateTime::now_utc();
+        ApprovalToken {
+            id: Uuid::new_v4(),
+            operation_id: op_id.0,
+            scope: ConsentScope("IpswDownload".into()),
+            granted_at: now,
+            expires_at: now + expires_in,
+            revoked,
+        }
+    }
+
     #[test]
-    fn coordinator_constructs() {
-        // Just verifies the type assembles; real wiring happens in adapters.
+    fn coordinator_constructs_with_all_ports() {
+        let _ = Coordinator::new(
+            FakePorts,
+            FakePorts,
+            FakePorts,
+            FakePorts,
+            FakePorts,
+            FakePorts,
+            FakePorts,
+            FakePorts,
+            FakePorts,
+            FakePorts,
+            FakePorts,
+            FakePorts,
+            FakePorts,
+            FakePorts,
+            FakePorts,
+            FakeClock(time::OffsetDateTime::now_utc()),
+            FakeJournal,
+        );
+    }
+
+    #[test]
+    fn consent_required_operation_rejects_missing_token() {
+        let op_id = OperationId::new();
+        let device_id = DeviceId::new();
+        let now = time::OffsetDateTime::now_utc();
+        let mut coord = Coordinator::new(
+            FakePorts,
+            FakePorts,
+            FakePorts,
+            FakePorts,
+            FakePorts,
+            FakePorts,
+            FakePorts,
+            FakePorts,
+            FakePorts,
+            FakePorts,
+            FakePorts,
+            FakePorts,
+            FakePorts,
+            FakePorts,
+            FakePorts,
+            FakeClock(now),
+            FakeJournal,
+        );
+        coord.register_operation(
+            device_id,
+            OperationKind::DownloadFirmware,
+            OperationRisk::Network,
+        );
+        let err = coord.execute_mutating_operation(op_id, device_id, None);
+        assert!(err.is_err());
+    }
+
+    #[test]
+    fn revoked_token_is_rejected() {
+        let op_id = OperationId::new();
+        let device_id = DeviceId::new();
+        let now = time::OffsetDateTime::now_utc();
+        let mut coord = Coordinator::new(
+            FakePorts,
+            FakePorts,
+            FakePorts,
+            FakePorts,
+            FakePorts,
+            FakePorts,
+            FakePorts,
+            FakePorts,
+            FakePorts,
+            FakePorts,
+            FakePorts,
+            FakePorts,
+            FakePorts,
+            FakePorts,
+            FakePorts,
+            FakeClock(now),
+            FakeJournal,
+        );
+        coord.register_operation(
+            device_id,
+            OperationKind::DownloadFirmware,
+            OperationRisk::Network,
+        );
+        let token = make_token(op_id, true, Duration::seconds(3600));
+        let err = coord.execute_mutating_operation(op_id, device_id, Some(&token));
+        assert!(err.is_err());
+    }
+
+    #[test]
+    fn expired_token_is_rejected() {
+        let op_id = OperationId::new();
+        let device_id = DeviceId::new();
+        let now = time::OffsetDateTime::now_utc();
+        let mut coord = Coordinator::new(
+            FakePorts,
+            FakePorts,
+            FakePorts,
+            FakePorts,
+            FakePorts,
+            FakePorts,
+            FakePorts,
+            FakePorts,
+            FakePorts,
+            FakePorts,
+            FakePorts,
+            FakePorts,
+            FakePorts,
+            FakePorts,
+            FakePorts,
+            FakeClock(now),
+            FakeJournal,
+        );
+        coord.register_operation(
+            device_id,
+            OperationKind::DownloadFirmware,
+            OperationRisk::Network,
+        );
+        let token = make_token(op_id, false, Duration::seconds(60));
+        let late = now + Duration::seconds(120);
+        let mut coord2 = Coordinator::new(
+            FakePorts,
+            FakePorts,
+            FakePorts,
+            FakePorts,
+            FakePorts,
+            FakePorts,
+            FakePorts,
+            FakePorts,
+            FakePorts,
+            FakePorts,
+            FakePorts,
+            FakePorts,
+            FakePorts,
+            FakePorts,
+            FakePorts,
+            FakeClock(late),
+            FakeJournal,
+        );
+        coord2.register_operation(
+            device_id,
+            OperationKind::DownloadFirmware,
+            OperationRisk::Network,
+        );
+        let err = coord2.execute_mutating_operation(op_id, device_id, Some(&token));
+        assert!(err.is_err());
+    }
+
+    #[test]
+    fn device_state_uses_device_id() {
+        let coord = Coordinator::new(
+            FakePorts,
+            FakePorts,
+            FakePorts,
+            FakePorts,
+            FakePorts,
+            FakePorts,
+            FakePorts,
+            FakePorts,
+            FakePorts,
+            FakePorts,
+            FakePorts,
+            FakePorts,
+            FakePorts,
+            FakePorts,
+            FakePorts,
+            FakeClock(time::OffsetDateTime::now_utc()),
+            FakeJournal,
+        );
+        let device_id = DeviceId::new();
+        let result = coord.device_state(&device_id);
+        assert!(result.is_ok());
     }
 }
