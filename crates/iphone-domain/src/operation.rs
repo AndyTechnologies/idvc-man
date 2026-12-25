@@ -1,4 +1,5 @@
 /// Operation state machine and coordination model.
+use crate::device::DeviceId;
 use serde::{Deserialize, Serialize};
 use time::OffsetDateTime;
 use uuid::Uuid;
@@ -80,6 +81,7 @@ pub enum OperationRisk {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Operation {
     pub id: OperationId,
+    pub device_id: DeviceId,
     pub kind: OperationKind,
     pub risk: OperationRisk,
     pub state: OperationState,
@@ -100,9 +102,10 @@ pub struct OperationJournalEntry {
 }
 
 impl Operation {
-    pub fn new(kind: OperationKind, risk: OperationRisk) -> Self {
+    pub fn new(device_id: DeviceId, kind: OperationKind, risk: OperationRisk) -> Self {
         Self {
             id: OperationId::new(),
+            device_id,
             kind,
             risk,
             state: OperationState::Created,
@@ -194,14 +197,20 @@ impl Operation {
                     OperationState::Preflight,
                     OperationState::WaitingForConfirmation
                 )
+                | (OperationState::Preflight, OperationState::Failed)
                 | (
                     OperationState::WaitingForConsent,
                     OperationState::WaitingForConfirmation
                 )
                 | (OperationState::WaitingForConsent, OperationState::Preflight)
+                | (OperationState::WaitingForConsent, OperationState::Failed)
                 | (
                     OperationState::WaitingForConfirmation,
                     OperationState::Running
+                )
+                | (
+                    OperationState::WaitingForConfirmation,
+                    OperationState::Failed
                 )
                 | (OperationState::Running, OperationState::Verifying)
                 | (OperationState::Running, OperationState::Failed)
@@ -283,7 +292,11 @@ mod tests {
 
     #[test]
     fn transition_valid_successfully() {
-        let mut op = Operation::new(OperationKind::CreateBackup, OperationRisk::ReadOnly);
+        let mut op = Operation::new(
+            DeviceId::new(),
+            OperationKind::CreateBackup,
+            OperationRisk::ReadOnly,
+        );
         op.transition(OperationPhase::DeviceCheck, OperationState::Preflight)
             .unwrap();
         assert_eq!(op.state, OperationState::Preflight);
@@ -292,7 +305,11 @@ mod tests {
 
     #[test]
     fn transition_prohibited_returns_error_and_unchanged_state() {
-        let mut op = Operation::new(OperationKind::CreateBackup, OperationRisk::ReadOnly);
+        let mut op = Operation::new(
+            DeviceId::new(),
+            OperationKind::CreateBackup,
+            OperationRisk::ReadOnly,
+        );
         op.state = OperationState::Running;
         let result = op.transition(OperationPhase::Write, OperationState::Succeeded);
         assert!(result.is_err());
@@ -303,7 +320,11 @@ mod tests {
     #[test]
     fn transition_sets_completed_at_on_terminal_states() {
         // Valid path: Created → Preflight → WaitingForConsent → WaitingForConfirmation → Running → Verifying → Succeeded
-        let mut op = Operation::new(OperationKind::CreateBackup, OperationRisk::ReadOnly);
+        let mut op = Operation::new(
+            DeviceId::new(),
+            OperationKind::CreateBackup,
+            OperationRisk::ReadOnly,
+        );
         op.transition(OperationPhase::DeviceCheck, OperationState::Preflight)
             .unwrap();
         op.transition(
@@ -325,7 +346,11 @@ mod tests {
         assert!(op.completed_at.is_some());
 
         // Valid path to Failed (through Verifying)
-        let mut op2 = Operation::new(OperationKind::CreateBackup, OperationRisk::ReadOnly);
+        let mut op2 = Operation::new(
+            DeviceId::new(),
+            OperationKind::CreateBackup,
+            OperationRisk::ReadOnly,
+        );
         op2.transition(OperationPhase::DeviceCheck, OperationState::Preflight)
             .unwrap();
         op2.transition(
@@ -347,7 +372,11 @@ mod tests {
         assert!(op2.completed_at.is_some());
 
         // Valid path to Interrupted (through Running)
-        let mut op3 = Operation::new(OperationKind::CreateBackup, OperationRisk::ReadOnly);
+        let mut op3 = Operation::new(
+            DeviceId::new(),
+            OperationKind::CreateBackup,
+            OperationRisk::ReadOnly,
+        );
         op3.transition(OperationPhase::DeviceCheck, OperationState::Preflight)
             .unwrap();
         op3.transition(
@@ -367,7 +396,11 @@ mod tests {
         assert!(op3.completed_at.is_some());
 
         // Valid path to RecoveryRequired (through Running)
-        let mut op4 = Operation::new(OperationKind::CreateBackup, OperationRisk::ReadOnly);
+        let mut op4 = Operation::new(
+            DeviceId::new(),
+            OperationKind::CreateBackup,
+            OperationRisk::ReadOnly,
+        );
         op4.transition(OperationPhase::DeviceCheck, OperationState::Preflight)
             .unwrap();
         op4.transition(
@@ -389,7 +422,11 @@ mod tests {
 
     #[test]
     fn transition_journal_closes_previous_phase() {
-        let mut op = Operation::new(OperationKind::CreateBackup, OperationRisk::ReadOnly);
+        let mut op = Operation::new(
+            DeviceId::new(),
+            OperationKind::CreateBackup,
+            OperationRisk::ReadOnly,
+        );
         op.transition(OperationPhase::DeviceCheck, OperationState::Preflight)
             .unwrap();
         op.transition(
@@ -405,7 +442,11 @@ mod tests {
 
     #[test]
     fn transition_prohibited_does_not_modify_journal() {
-        let mut op = Operation::new(OperationKind::CreateBackup, OperationRisk::ReadOnly);
+        let mut op = Operation::new(
+            DeviceId::new(),
+            OperationKind::CreateBackup,
+            OperationRisk::ReadOnly,
+        );
         op.state = OperationState::Running;
         let result = op.transition(OperationPhase::Write, OperationState::Succeeded);
         assert!(result.is_err());
@@ -415,7 +456,11 @@ mod tests {
     #[test]
     fn transition_idempotent_terminal() {
         // Valid path: Created → Preflight → WaitingForConsent → WaitingForConfirmation → Running → Verifying → Succeeded
-        let mut op = Operation::new(OperationKind::CreateBackup, OperationRisk::ReadOnly);
+        let mut op = Operation::new(
+            DeviceId::new(),
+            OperationKind::CreateBackup,
+            OperationRisk::ReadOnly,
+        );
         op.transition(OperationPhase::DeviceCheck, OperationState::Preflight)
             .unwrap();
         op.transition(
