@@ -1,0 +1,17 @@
+#!/bin/sh
+# idvc-man postinst — minimal, idempotent, non-interactive.
+# No downloads, no source compilation, no Internet contact, no root execution,
+# no host service/udev modifications, no pairing-record or backup access.
+set -e
+
+case "$1" in
+  configure|abort-upgrade|abort-remove|abort-deconfigure)
+    # Nothing to do: no system services, no udev rules, no user data touched.
+    ;;
+  *)
+    echo "postinst called with unknown argument \`$1'" >&2
+    exit 1
+    ;;
+esac
+
+exit 0
