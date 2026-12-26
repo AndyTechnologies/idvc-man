@@ -7,8 +7,9 @@ Cargo.lock.bak
 *.deb
 *.AppImage
 *.appimage
-appimage/
 pkg/
+# Tracked: AppDir sources for packaging spike (do not ignore packaging/appimage/)
+!packaging/appimage/
 
 # --- IDE / editor ---
 .idea/
@@ -55,3 +56,7 @@ tmp/
 *.so
 *.dylib
 *.dll
+
+# Staged binaries (built at package time, never versioned)
+packaging/deb/usr/bin/
+packaging/appimage/idvc-man.AppDir/usr/bin/

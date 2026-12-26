@@ -24,3 +24,26 @@
 - GitHub issue templates, PR template, dependabot scaffold.
 - CI workflows scaffold (`.github/workflows/`).
 - CodeGraph initialized at `.codegraph/` (runtime data, not committed).
+- ODD-01.5 packaging & host integration spike:
+  - `docs/adr/004-deb-packaging-strategy.md`: `.deb` strategy (dpkg-deb +
+    `dpkg-shlibdeps`; cargo-deb evaluated, not adopted as single system).
+  - `docs/adr/005-appimage-packaging-strategy.md`: `.AppImage` strategy
+    (hand-authored AppDir + appimagetool; linuxdeploy as cross-check only).
+  - `docs/adr/006-packagekit-dbus-host-integration.md`: read-only PackageKit
+    D-Bus investigation; allowlist design; no production D-Bus dependency.
+  - `docs/development/DISTRO_MATRIX.md`: distribution/release/architecture
+    matrix (Debian 12, Ubuntu 22.04/24.04 LTS, Arch; x86_64 only).
+  - `packaging/deb/DEBIAN/{control,postinst,prerm,postrm}` and
+    `packaging/deb/idvc-man.install`: `.deb` control tree + minimal
+    maintainer scripts.
+  - `packaging/appimage/idvc-man.AppDir/{AppRun,.desktop}` and
+    `packaging/appimage/LIBRARIES.md`: AppDir scaffolding + library
+    inclusion/exclusion inventory.
+  - `packaging/packagekit/ALLOWLIST.md`: PackageKit allowlist + capability
+    matrix.
+  - `crates/iphone-adapters/src/packaging_metadata.rs`: debian control
+    metadata validation + allowlist checks (11 unit tests).
+  - CI: `.deb` and `.AppImage` job definitions in `.github/workflows/ci.yml`.
+  - All acceptance criteria marked as spike-limited: no real `.deb` or
+    `.AppImage` was built on this Arch host (no root, no dpkg tooling,
+    binary does not yet build); GUI runtime not verified.
