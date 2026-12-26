@@ -91,3 +91,30 @@
   - All acceptance criteria marked as spike-limited: no real `.deb` or
     `.AppImage` was built on this Arch host (no root, no dpkg tooling,
     binary does not yet build); GUI runtime not verified.
+- ODD-03 (issue #10): device detection and identification:
+  - `crates/iphone-domain/src/device.rs`: `Device` identification fields
+    (`product_type`, `product_version`, `build_version`) are now `Option`
+    so Recovery/DFU/unidentified devices are representable; new `paired`
+    flag orthogonal to `DeviceState` so a device can be `Connected` and
+    paired at the same time; `is_usable()` semantics unchanged. No UDID
+    stored in the domain.
+  - `crates/iphone-application/src/ports.rs`: `usb_event::Event` now carries
+    `Option<DeviceId>` (never UDID): `DeviceConnected`,
+    `DeviceDisconnected`, `DeviceUpdated`, `DeviceReenumerated`,
+    `DiscoveryUnavailable`, `DiscoveryRecovered`; `DeviceInfoPort`
+    documented as the read-only identification port
+    (`ProductType`/`ProductVersion`/`BuildVersion` per `DeviceId`).
+  - `crates/iphone-adapters/src/device_adapter.rs`: `discover_devices()`
+    correlates udev enumeration (signal only, never trusted alone) with
+    `idevice_id -l`, `ideviceinfo -u --simple` and `idevicepair -u
+    validate` via `ProcessRunnerPort`; udev code feature-gated behind
+    `udev-backend`; UDID -> `DeviceId` mapping kept private in the
+    adapter (stable across reconnects); no UDID in errors, logs, or UI;
+    usbmuxd never launched.
+  - `crates/iphone-adapters/src/usb_monitor.rs`: new udev netlink monitor
+    with subscribe/cancel/stop/drop lifecycle over std threads; no
+    orphaned threads.
+  - `crates/iphone-adapters/src/lib.rs`: new `usb_monitor` module exported.
+  - `crates/iphone-application/src/coordinator.rs`: read-only
+    `discover_devices()` and `identify_device()`; `WatchForDevices` and
+    `IdentifyDevice` use cases wired.
