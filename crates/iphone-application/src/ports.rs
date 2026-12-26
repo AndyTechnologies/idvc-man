@@ -92,6 +92,22 @@ pub trait ProcessRunnerPort {
         identity: iphone_domain::NativeTool,
         args: &[std::ffi::OsString],
     ) -> Result<(i32, String, String), PortError>;
+
+    /// Run `identity` with `args` bounded by `timeout`. Returns
+    /// `PortError::Timeout` and terminates the tool when it does not finish
+    /// before the deadline. Captures stdout/stderr up to `max_output_size`.
+    /// The default implementation delegates to `run_tool`; overrides should
+    /// provide real cancellation.
+    fn run_tool_with_timeout(
+        &self,
+        identity: iphone_domain::NativeTool,
+        args: &[std::ffi::OsString],
+        timeout: std::time::Duration,
+        max_output_size: usize,
+    ) -> Result<(i32, String, String), PortError> {
+        let _ = (identity, args, timeout, max_output_size);
+        self.run_tool(identity, args)
+    }
 }
 
 pub trait FileSystemPort {
