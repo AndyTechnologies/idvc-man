@@ -267,3 +267,352 @@ pub(crate) fn parse_ideviceinfo_simple(output: &str) -> IdeviceInfo {
 pub(crate) fn is_apple_usb_device(properties: &[(String, String)]) -> bool {
     properties.iter().any(|(key, value)| key == "ID_VENDOR_ID" && value == "05ac")
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use iphone_application::ports::ProcessRunnerPort;
+    use std::collections::HashMap;
+
+    /// Scripted process runner: canned responses per native tool, records
+    /// every invocation (tool + args) for assertions.
+    /// Canned responses keyed by native tool identity.
+    type RunnerResponses = std::sync::Mutex<HashMap<NativeTool, Result<(i32, String, String), PortError>>>;
+
+    struct FakeRunner {
+        calls: std::sync::Mutex<Vec<(NativeTool, Vec<String>)>>,
+        responses: RunnerResponses,
+    }
+
+    impl FakeRunner {
+        fn new() -> Self {
+            Self {
+                calls: std::sync::Mutex::new(Vec::new()),
+                responses: std::sync::Mutex::new(HashMap::new()),
+            }
+        }
+
+        fn with_response(
+            self,
+            tool: NativeTool,
+            status: i32,
+            stdout: &str,
+            stderr: &str,
+        ) -> Self {
+            self.responses
+                .lock()
+                .unwrap()
+                .insert(tool, Ok((status, stdout.to_string(), stderr.to_string())));
+            self
+        }
+
+        fn with_error(self, tool: NativeTool, error: PortError) -> Self {
+            self.responses.lock().unwrap().insert(tool, Err(error));
+            self
+        }
+
+        fn calls_for(&self, tool: NativeTool) -> Vec<Vec<String>> {
+            self.calls
+                .lock()
+                .unwrap()
+                .iter()
+                .filter(|(t, _)| *t == tool)
+                .map(|(_, args)| args.clone())
+                .collect()
+        }
+    }
+
+    impl ProcessRunnerPort for FakeRunner {
+        fn run_tool(
+            &self,
+            identity: NativeTool,
+            args: &[OsString],
+        ) -> Result<(i32, String, String), PortError> {
+            self.calls
+                .lock()
+                .unwrap()
+                .push((identity, args.iter().map(|a| a.to_string_lossy().to_string()).collect()));
+            self.responses
+                .lock()
+                .unwrap()
+                .get(&identity)
+                .cloned()
+                .unwrap_or_else(|| Err(PortError::NativeTool("no scripted response".into())))
+        }
+    }
+
+    /// Shares a scripted runner between the adapter under test and the
+    /// assertions (the runner is interior-mutable).
+    #[derive(Clone)]
+    struct RunnerHandle(std::sync::Arc<FakeRunner>);
+
+    impl RunnerHandle {
+        fn calls_for(&self, tool: NativeTool) -> Vec<Vec<String>> {
+            self.0.calls_for(tool)
+        }
+    }
+
+    impl ProcessRunnerPort for RunnerHandle {
+        fn run_tool(
+            &self,
+            identity: NativeTool,
+            args: &[OsString],
+        ) -> Result<(i32, String, String), PortError> {
+            (*self.0).run_tool(identity, args)
+        }
+    }
+
+    const UDID_A: &str = "a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2";
+    const UDID_B: &str = "b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3";
+
+    fn info_response() -> &'static str {
+        "ProductType: iPhone15,2\nProductVersion: 17.0\nBuildVersion: 21A350\n"
+    }
+
+    fn paired_response() -> &'static str {
+        "SUCCESS\n"
+    }
+
+    fn discovery_runner() -> RunnerHandle {
+        RunnerHandle(std::sync::Arc::new(
+            FakeRunner::new()
+                .with_response(NativeTool::IdeviceId, 0, &format!("{UDID_A}\n{UDID_B}\n"), "")
+                .with_response(NativeTool::IdeviceInfo, 0, info_response(), "")
+                .with_response(NativeTool::IdevicePair, 0, paired_response(), ""),
+        ))
+    }
+
+    #[test]
+    fn discover_devices_identifies_usb_devices() {
+        let runner = discovery_runner();
+        let adapter = DeviceAdapter::new().with_process_runner(Box::new(runner.clone()));
+        let devices = adapter.discover_devices().unwrap();
+        assert_eq!(devices.len(), 2);
+        for device in &devices {
+            assert_eq!(device.state, DeviceState::Connected);
+            assert!(device.paired);
+            assert!(device.product_type.is_some());
+            assert!(device.product_version.is_some());
+            assert!(device.build_version.is_some());
+        }
+        let types: Vec<Option<&str>> = devices
+            .iter()
+            .map(|d| d.product_type.as_ref().map(ProductType::as_str))
+            .collect();
+        assert_eq!(types, vec![Some("iPhone15,2"), Some("iPhone15,2")]);
+
+        // ideviceinfo was invoked per UDID with structured arguments.
+        let info_calls = runner.calls_for(NativeTool::IdeviceInfo);
+        assert!(info_calls.iter().any(|args| {
+            args.as_slice() == ["-u", UDID_A, "--simple"]
+        }));
+        assert!(info_calls.iter().any(|args| {
+            args.as_slice() == ["-u", UDID_B, "--simple"]
+        }));
+        let pair_calls = runner.calls_for(NativeTool::IdevicePair);
+        assert!(pair_calls.iter().any(|args| {
+            args.as_slice() == ["-u", UDID_A, "validate"]
+        }));
+    }
+
+    #[test]
+    fn device_id_stable_across_reconnection() {
+        let runner = discovery_runner();
+        let adapter = DeviceAdapter::new().with_process_runner(Box::new(runner.clone()));
+        let first = adapter.discover_devices().unwrap();
+        let second = adapter.discover_devices().unwrap();
+        let first_ids: Vec<DeviceId> = first.iter().map(|d| d.id).collect();
+        let second_ids: Vec<DeviceId> = second.iter().map(|d| d.id).collect();
+        assert_eq!(first_ids, second_ids);
+        assert_ne!(first_ids[0], first_ids[1]);
+    }
+
+    #[test]
+    fn discover_devices_empty_when_no_devices() {
+        let runner = RunnerHandle(std::sync::Arc::new(
+            FakeRunner::new().with_response(NativeTool::IdeviceId, 0, "", ""),
+        ));
+        let adapter = DeviceAdapter::new().with_process_runner(Box::new(runner));
+        assert!(adapter.discover_devices().unwrap().is_empty());
+    }
+
+    #[test]
+    fn duplicate_udids_reported_once() {
+        let runner = RunnerHandle(std::sync::Arc::new(
+            FakeRunner::new()
+                .with_response(NativeTool::IdeviceId, 0, &format!("{UDID_A}\n{UDID_A}\n"), "")
+                .with_response(NativeTool::IdeviceInfo, 0, info_response(), "")
+                .with_response(NativeTool::IdevicePair, 0, paired_response(), ""),
+        ));
+        let adapter = DeviceAdapter::new().with_process_runner(Box::new(runner));
+        assert_eq!(adapter.discover_devices().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn invalid_udid_lines_are_skipped() {
+        let runner = RunnerHandle(std::sync::Arc::new(
+            FakeRunner::new()
+                .with_response(
+                    NativeTool::IdeviceId,
+                    0,
+                    &format!("garbage\n{UDID_A}\nnot-a-udid-too-short\n"),
+                    "",
+                )
+                .with_response(NativeTool::IdeviceInfo, 0, info_response(), "")
+                .with_response(NativeTool::IdevicePair, 0, paired_response(), ""),
+        ));
+        let adapter = DeviceAdapter::new().with_process_runner(Box::new(runner));
+        assert_eq!(adapter.discover_devices().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn pairing_false_when_validate_fails() {
+        let runner = RunnerHandle(std::sync::Arc::new(
+            FakeRunner::new()
+                .with_response(NativeTool::IdeviceId, 0, &format!("{UDID_A}\n"), "")
+                .with_response(NativeTool::IdeviceInfo, 0, info_response(), "")
+                .with_response(NativeTool::IdevicePair, 1, "NOT ready to pair\n", ""),
+        ));
+        let adapter = DeviceAdapter::new().with_process_runner(Box::new(runner));
+        let devices = adapter.discover_devices().unwrap();
+        assert_eq!(devices.len(), 1);
+        assert!(!devices[0].paired);
+    }
+
+    #[test]
+    fn missing_product_info_fields_are_none() {
+        let runner = RunnerHandle(std::sync::Arc::new(
+            FakeRunner::new()
+                .with_response(NativeTool::IdeviceId, 0, &format!("{UDID_A}\n"), "")
+                .with_response(
+                    NativeTool::IdeviceInfo,
+                    0,
+                    "ProductType: iPhone15,2\n", // Recovery/DFU-like: no version/build
+                    "",
+                )
+                .with_response(NativeTool::IdevicePair, 0, paired_response(), ""),
+        ));
+        let adapter = DeviceAdapter::new().with_process_runner(Box::new(runner));
+        let devices = adapter.discover_devices().unwrap();
+        assert_eq!(devices.len(), 1);
+        assert_eq!(devices[0].product_type.as_ref().map(ProductType::as_str), Some("iPhone15,2"));
+        assert!(devices[0].product_version.is_none());
+        assert!(devices[0].build_version.is_none());
+        assert!(devices[0].state == DeviceState::Connected);
+    }
+
+    #[test]
+    fn ideviceinfo_failure_propagates_without_udid() {
+        let runner = RunnerHandle(std::sync::Arc::new(
+            FakeRunner::new()
+                .with_response(NativeTool::IdeviceId, 0, &format!("{UDID_A}\n"), "")
+                .with_response(NativeTool::IdeviceInfo, 1, "", &format!("device {UDID_A} not found")),
+        ));
+        let adapter = DeviceAdapter::new().with_process_runner(Box::new(runner));
+        let err = adapter.discover_devices().unwrap_err();
+        let message = err.to_string();
+        assert!(!message.contains(UDID_A), "error message must not leak UDID: {message}");
+    }
+
+    #[test]
+    fn runner_timeout_propagates() {
+        let runner = RunnerHandle(std::sync::Arc::new(
+            FakeRunner::new()
+                .with_response(NativeTool::IdeviceId, 0, &format!("{UDID_A}\n"), "")
+                .with_error(NativeTool::IdeviceInfo, PortError::Timeout("ideviceinfo timed out".into())),
+        ));
+        let adapter = DeviceAdapter::new().with_process_runner(Box::new(runner));
+        let err = adapter.discover_devices().unwrap_err();
+        assert!(matches!(err, PortError::Timeout(_)));
+    }
+
+    #[test]
+    fn invalid_product_type_is_rejected() {
+        let runner = RunnerHandle(std::sync::Arc::new(
+            FakeRunner::new()
+                .with_response(NativeTool::IdeviceId, 0, &format!("{UDID_A}\n"), "")
+                .with_response(
+                    NativeTool::IdeviceInfo,
+                    0,
+                    "ProductType: !!invalid!!\n",
+                    "",
+                )
+                .with_response(NativeTool::IdevicePair, 0, paired_response(), ""),
+        ));
+        let adapter = DeviceAdapter::new().with_process_runner(Box::new(runner));
+        assert!(adapter.discover_devices().is_err());
+    }
+
+    #[test]
+    fn discover_without_registered_tools_returns_diagnostic() {
+        // DeviceAdapter::new() uses ProcessRunner with an empty registry:
+        // the diagnostic names the missing tool, never a UDID.
+        let adapter = DeviceAdapter::new();
+        let err = adapter.discover_devices().unwrap_err();
+        assert!(matches!(err, PortError::NativeTool(_)));
+        let message = err.to_string();
+        assert!(!message.contains("UDID") && !message.contains("udid"));
+    }
+
+    #[test]
+    fn parse_idevice_id_list_normal() {
+        let udids = parse_idevice_id_list(&format!("{UDID_A}\n{UDID_B}\n"));
+        assert_eq!(udids, vec![UDID_A.to_string(), UDID_B.to_string()]);
+    }
+
+    #[test]
+    fn parse_idevice_id_list_empty() {
+        assert!(parse_idevice_id_list("").is_empty());
+        assert!(parse_idevice_id_list("\n\n").is_empty());
+    }
+
+    #[test]
+    fn parse_idevice_id_list_duplicates_and_invalid() {
+        let udids = parse_idevice_id_list(&format!("garbage\n{UDID_A}\n{UDID_A}\ntoo-short\n"));
+        assert_eq!(udids, vec![UDID_A.to_string()]);
+    }
+
+    #[test]
+    fn parse_ideviceinfo_simple_correct() {
+        let info = parse_ideviceinfo_simple(info_response());
+        assert_eq!(info.product_type.as_deref(), Some("iPhone15,2"));
+        assert_eq!(info.product_version.as_deref(), Some("17.0"));
+        assert_eq!(info.build_version.as_deref(), Some("21A350"));
+    }
+
+    #[test]
+    fn parse_ideviceinfo_simple_missing_fields() {
+        let info = parse_ideviceinfo_simple("ProductType: iPhone15,2\n");
+        assert_eq!(info.product_type.as_deref(), Some("iPhone15,2"));
+        assert!(info.product_version.is_none());
+        assert!(info.build_version.is_none());
+    }
+
+    #[test]
+    fn parse_ideviceinfo_simple_ignores_unknown_and_malformed_lines() {
+        let info = parse_ideviceinfo_simple("ProductType: iPhone15,2\nrandom junk\nBuildVersion: 21A350\n");
+        assert_eq!(info.product_type.as_deref(), Some("iPhone15,2"));
+        assert_eq!(info.build_version.as_deref(), Some("21A350"));
+    }
+
+    #[test]
+    fn parse_ideviceinfo_simple_strips_quotes() {
+        let info = parse_ideviceinfo_simple("ProductType: \"iPhone15,2\"\n");
+        assert_eq!(info.product_type.as_deref(), Some("iPhone15,2"));
+    }
+
+    #[test]
+    fn is_valid_udid_checks_length_and_hex() {
+        assert!(is_valid_udid(UDID_A));
+        assert!(!is_valid_udid("too-short"));
+        assert!(!is_valid_udid("garbage-garbage-garbage-garbage-garba"));
+        assert!(!is_valid_udid(&format!("{UDID_A}G"))); // 41 chars
+    }
+
+    #[test]
+    fn udev_apple_vendor_is_recognized() {
+        assert!(is_apple_usb_device(&[("ID_VENDOR_ID".to_string(), "05ac".to_string())]));
+        assert!(!is_apple_usb_device(&[("ID_VENDOR_ID".to_string(), "1234".to_string())]));
+        assert!(!is_apple_usb_device(&[]));
+    }
+}
