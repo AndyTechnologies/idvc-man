@@ -4,6 +4,9 @@
 //! libimobiledevice (`idevice_id`, `ideviceinfo`, `idevicepair`).
 //!
 //! Design notes:
+//! - `DeviceAdapter` is a unit struct: the composition root composes it as
+//!   a value (`Coordinator::new(DeviceAdapter, ...)`), so all mutable state
+//!   (the UDID registry) lives in a static here.
 //! - udev is a reconciliation signal only: discovery never trusts udev
 //!   alone and never fails because of it; libimobiledevice is authoritative
 //!   for identity.
@@ -18,23 +21,30 @@
 //! - The udev-backed code is feature-gated behind `udev-backend` so the
 //!   workspace compiles without libudev.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::ffi::OsString;
+use std::sync::{Mutex, OnceLock};
 
+use crate::process_runner::ProcessRunner;
 use iphone_application::ports::{DeviceDiscoveryPort, PortError, ProcessRunnerPort};
 use iphone_domain::{Device, DeviceId, DeviceState, FirmwareBuild, NativeTool, ProductType};
 
-/// UDID -> DeviceId mapping kept privately by the adapter. Entries are
-/// monotonic: a device keeps its `DeviceId` across reconnects while it is
+/// UDID -> DeviceId registry shared by all discovery calls. `DeviceAdapter`
+/// is a unit struct, so the registry lives here.
+///
+/// Monotonic: a device keeps its `DeviceId` across reconnects while it is
 /// tracked here. UDIDs never leave this adapter.
+static REGISTRY: OnceLock<UdidDeviceIdRegistry> = OnceLock::new();
+
+/// UDID -> DeviceId mapping. Monotonic by design.
 struct UdidDeviceIdRegistry {
-    map: std::sync::Mutex<std::collections::HashMap<String, DeviceId>>,
+    map: Mutex<HashMap<String, DeviceId>>,
 }
 
 impl UdidDeviceIdRegistry {
     fn new() -> Self {
         Self {
-            map: std::sync::Mutex::new(std::collections::HashMap::new()),
+            map: Mutex::new(HashMap::new()),
         }
     }
 
@@ -59,26 +69,12 @@ pub(crate) struct IdeviceInfo {
     build_version: Option<String>,
 }
 
-pub struct DeviceAdapter {
-    process_runner: Box<dyn ProcessRunnerPort>,
-    registry: UdidDeviceIdRegistry,
-}
+/// Device adapter: unit struct composed by the composition root.
+pub struct DeviceAdapter;
 
 impl DeviceAdapter {
     pub fn new() -> Self {
-        Self {
-            process_runner: Box::new(
-                crate::process_runner::ProcessRunner::with_default_registry(),
-            ),
-            registry: UdidDeviceIdRegistry::new(),
-        }
-    }
-
-    /// Injects a process runner. Used by tests; production wiring passes a
-    /// runner whose `TrustedExecutableRegistry` knows the native tools.
-    pub fn with_process_runner(mut self, runner: Box<dyn ProcessRunnerPort>) -> Self {
-        self.process_runner = runner;
-        self
+        Self
     }
 }
 
@@ -91,11 +87,18 @@ impl DeviceDiscoveryPort for DeviceAdapter {
         #[cfg(not(feature = "udev-backend"))]
         let _udev_signal: Option<usize> = None;
 
-        let runner = &*self.process_runner;
-        let udids = Self::list_usb_udids(runner)?;
+        // No runner is injected at the composition root today; discovery
+        // then reports a diagnostic for the missing native tools instead of
+        // failing silently or launching anything itself.
+        let runner = ProcessRunner::with_default_registry();
+        let udids = Self::list_usb_udids(&runner)?;
         let mut devices = Vec::with_capacity(udids.len());
         for udid in udids {
-            devices.push(Self::identify_device(runner, &self.registry, &udid)?);
+            devices.push(Self::identify_device(
+                &runner,
+                REGISTRY.get_or_init(UdidDeviceIdRegistry::new),
+                &udid,
+            )?);
         }
         Ok(devices)
     }
@@ -105,9 +108,8 @@ impl DeviceAdapter {
     /// Counts Apple USB devices currently observed by udev (signal only).
     #[cfg(feature = "udev-backend")]
     fn count_connected_apple_devices() -> Result<usize, PortError> {
-        let mut enumerator = udev::Enumerator::new().map_err(|e| {
-            PortError::NativeTool(format!("udev enumeration failed: {e}"))
-        })?;
+        let mut enumerator = udev::Enumerator::new()
+            .map_err(|e| PortError::NativeTool(format!("udev enumeration failed: {e}")))?;
         enumerator
             .match_subsystem("usb")
             .map_err(|e| PortError::NativeTool(format!("udev usb filter failed: {e}")))?;
@@ -172,7 +174,9 @@ impl DeviceAdapter {
             .product_type
             .map(ProductType::new)
             .transpose()
-            .map_err(|e| PortError::NativeTool(format!("ideviceinfo returned invalid ProductType: {e}")))?;
+            .map_err(|e| {
+                PortError::NativeTool(format!("ideviceinfo returned invalid ProductType: {e}"))
+            })?;
         let mut device = Device::new(
             product_type,
             info.product_version,
@@ -265,7 +269,9 @@ pub(crate) fn parse_ideviceinfo_simple(output: &str) -> IdeviceInfo {
 
 /// True when udev properties describe an Apple USB device.
 pub(crate) fn is_apple_usb_device(properties: &[(String, String)]) -> bool {
-    properties.iter().any(|(key, value)| key == "ID_VENDOR_ID" && value == "05ac")
+    properties
+        .iter()
+        .any(|(key, value)| key == "ID_VENDOR_ID" && value == "05ac")
 }
 
 #[cfg(test)]
@@ -276,29 +282,23 @@ mod tests {
 
     /// Scripted process runner: canned responses per native tool, records
     /// every invocation (tool + args) for assertions.
-    /// Canned responses keyed by native tool identity.
-    type RunnerResponses = std::sync::Mutex<HashMap<NativeTool, Result<(i32, String, String), PortError>>>;
-
     struct FakeRunner {
-        calls: std::sync::Mutex<Vec<(NativeTool, Vec<String>)>>,
+        calls: Mutex<Vec<(NativeTool, Vec<String>)>>,
         responses: RunnerResponses,
     }
+
+    /// Canned responses keyed by native tool identity.
+    type RunnerResponses = Mutex<HashMap<NativeTool, Result<(i32, String, String), PortError>>>;
 
     impl FakeRunner {
         fn new() -> Self {
             Self {
-                calls: std::sync::Mutex::new(Vec::new()),
-                responses: std::sync::Mutex::new(HashMap::new()),
+                calls: Mutex::new(Vec::new()),
+                responses: Mutex::new(HashMap::new()),
             }
         }
 
-        fn with_response(
-            self,
-            tool: NativeTool,
-            status: i32,
-            stdout: &str,
-            stderr: &str,
-        ) -> Self {
+        fn with_response(self, tool: NativeTool, status: i32, stdout: &str, stderr: &str) -> Self {
             self.responses
                 .lock()
                 .unwrap()
@@ -328,10 +328,12 @@ mod tests {
             identity: NativeTool,
             args: &[OsString],
         ) -> Result<(i32, String, String), PortError> {
-            self.calls
-                .lock()
-                .unwrap()
-                .push((identity, args.iter().map(|a| a.to_string_lossy().to_string()).collect()));
+            self.calls.lock().unwrap().push((
+                identity,
+                args.iter()
+                    .map(|a| a.to_string_lossy().to_string())
+                    .collect(),
+            ));
             self.responses
                 .lock()
                 .unwrap()
@@ -376,93 +378,103 @@ mod tests {
     fn discovery_runner() -> RunnerHandle {
         RunnerHandle(std::sync::Arc::new(
             FakeRunner::new()
-                .with_response(NativeTool::IdeviceId, 0, &format!("{UDID_A}\n{UDID_B}\n"), "")
+                .with_response(
+                    NativeTool::IdeviceId,
+                    0,
+                    &format!("{UDID_A}\n{UDID_B}\n"),
+                    "",
+                )
                 .with_response(NativeTool::IdeviceInfo, 0, info_response(), "")
                 .with_response(NativeTool::IdevicePair, 0, paired_response(), ""),
         ))
     }
 
     #[test]
-    fn discover_devices_identifies_usb_devices() {
+    fn identify_device_identifies_usb_device() {
         let runner = discovery_runner();
-        let adapter = DeviceAdapter::new().with_process_runner(Box::new(runner.clone()));
-        let devices = adapter.discover_devices().unwrap();
-        assert_eq!(devices.len(), 2);
-        for device in &devices {
-            assert_eq!(device.state, DeviceState::Connected);
-            assert!(device.paired);
-            assert!(device.product_type.is_some());
-            assert!(device.product_version.is_some());
-            assert!(device.build_version.is_some());
-        }
-        let types: Vec<Option<&str>> = devices
-            .iter()
-            .map(|d| d.product_type.as_ref().map(ProductType::as_str))
-            .collect();
-        assert_eq!(types, vec![Some("iPhone15,2"), Some("iPhone15,2")]);
+        let registry = UdidDeviceIdRegistry::new();
+        let device = DeviceAdapter::identify_device(&runner, &registry, UDID_A).unwrap();
+        assert_eq!(device.state, DeviceState::Connected);
+        assert!(device.paired);
+        assert_eq!(
+            device.product_type.as_ref().map(ProductType::as_str),
+            Some("iPhone15,2")
+        );
+        assert_eq!(device.product_version.as_deref(), Some("17.0"));
+        assert_eq!(device.build_version, Some(FirmwareBuild("21A350".into())));
 
-        // ideviceinfo was invoked per UDID with structured arguments.
         let info_calls = runner.calls_for(NativeTool::IdeviceInfo);
-        assert!(info_calls.iter().any(|args| {
-            args.as_slice() == ["-u", UDID_A, "--simple"]
-        }));
-        assert!(info_calls.iter().any(|args| {
-            args.as_slice() == ["-u", UDID_B, "--simple"]
-        }));
+        assert!(
+            info_calls
+                .iter()
+                .any(|args| { args.as_slice() == ["-u", UDID_A, "--simple"] })
+        );
         let pair_calls = runner.calls_for(NativeTool::IdevicePair);
-        assert!(pair_calls.iter().any(|args| {
-            args.as_slice() == ["-u", UDID_A, "validate"]
-        }));
+        assert!(
+            pair_calls
+                .iter()
+                .any(|args| { args.as_slice() == ["-u", UDID_A, "validate"] })
+        );
     }
 
     #[test]
     fn device_id_stable_across_reconnection() {
         let runner = discovery_runner();
-        let adapter = DeviceAdapter::new().with_process_runner(Box::new(runner.clone()));
-        let first = adapter.discover_devices().unwrap();
-        let second = adapter.discover_devices().unwrap();
-        let first_ids: Vec<DeviceId> = first.iter().map(|d| d.id).collect();
-        let second_ids: Vec<DeviceId> = second.iter().map(|d| d.id).collect();
-        assert_eq!(first_ids, second_ids);
-        assert_ne!(first_ids[0], first_ids[1]);
+        let registry = UdidDeviceIdRegistry::new();
+        let first = DeviceAdapter::identify_device(&runner, &registry, UDID_A).unwrap();
+        let second = DeviceAdapter::identify_device(&runner, &registry, UDID_A).unwrap();
+        assert_eq!(first.id, second.id);
+        let other = DeviceAdapter::identify_device(&runner, &registry, UDID_B).unwrap();
+        assert_ne!(first.id, other.id);
     }
 
     #[test]
-    fn discover_devices_empty_when_no_devices() {
-        let runner = RunnerHandle(std::sync::Arc::new(
-            FakeRunner::new().with_response(NativeTool::IdeviceId, 0, "", ""),
-        ));
-        let adapter = DeviceAdapter::new().with_process_runner(Box::new(runner));
-        assert!(adapter.discover_devices().unwrap().is_empty());
+    fn list_usb_udids_normal() {
+        let runner = RunnerHandle(std::sync::Arc::new(FakeRunner::new().with_response(
+            NativeTool::IdeviceId,
+            0,
+            &format!("{UDID_A}\n{UDID_B}\n"),
+            "",
+        )));
+        let udids = DeviceAdapter::list_usb_udids(&runner).unwrap();
+        assert_eq!(udids, vec![UDID_A.to_string(), UDID_B.to_string()]);
     }
 
     #[test]
-    fn duplicate_udids_reported_once() {
-        let runner = RunnerHandle(std::sync::Arc::new(
-            FakeRunner::new()
-                .with_response(NativeTool::IdeviceId, 0, &format!("{UDID_A}\n{UDID_A}\n"), "")
-                .with_response(NativeTool::IdeviceInfo, 0, info_response(), "")
-                .with_response(NativeTool::IdevicePair, 0, paired_response(), ""),
-        ));
-        let adapter = DeviceAdapter::new().with_process_runner(Box::new(runner));
-        assert_eq!(adapter.discover_devices().unwrap().len(), 1);
+    fn list_usb_udids_empty() {
+        let runner = RunnerHandle(std::sync::Arc::new(FakeRunner::new().with_response(
+            NativeTool::IdeviceId,
+            0,
+            "",
+            "",
+        )));
+        assert!(DeviceAdapter::list_usb_udids(&runner).unwrap().is_empty());
     }
 
     #[test]
-    fn invalid_udid_lines_are_skipped() {
-        let runner = RunnerHandle(std::sync::Arc::new(
-            FakeRunner::new()
-                .with_response(
-                    NativeTool::IdeviceId,
-                    0,
-                    &format!("garbage\n{UDID_A}\nnot-a-udid-too-short\n"),
-                    "",
-                )
-                .with_response(NativeTool::IdeviceInfo, 0, info_response(), "")
-                .with_response(NativeTool::IdevicePair, 0, paired_response(), ""),
-        ));
-        let adapter = DeviceAdapter::new().with_process_runner(Box::new(runner));
-        assert_eq!(adapter.discover_devices().unwrap().len(), 1);
+    fn list_usb_udids_duplicates_and_invalid() {
+        let runner = RunnerHandle(std::sync::Arc::new(FakeRunner::new().with_response(
+            NativeTool::IdeviceId,
+            0,
+            &format!("garbage\n{UDID_A}\n{UDID_A}\ntoo-short\n"),
+            "",
+        )));
+        let udids = DeviceAdapter::list_usb_udids(&runner).unwrap();
+        assert_eq!(udids, vec![UDID_A.to_string()]);
+    }
+
+    #[test]
+    fn list_usb_udids_nonzero_exit_errors() {
+        let runner = RunnerHandle(std::sync::Arc::new(FakeRunner::new().with_response(
+            NativeTool::IdeviceId,
+            1,
+            "",
+            "usb error",
+        )));
+        let err = DeviceAdapter::list_usb_udids(&runner).unwrap_err();
+        let message = err.to_string();
+        assert!(matches!(err, PortError::NativeTool(_)));
+        assert!(!message.contains("udid") && !message.contains("UDID"));
     }
 
     #[test]
@@ -473,10 +485,9 @@ mod tests {
                 .with_response(NativeTool::IdeviceInfo, 0, info_response(), "")
                 .with_response(NativeTool::IdevicePair, 1, "NOT ready to pair\n", ""),
         ));
-        let adapter = DeviceAdapter::new().with_process_runner(Box::new(runner));
-        let devices = adapter.discover_devices().unwrap();
-        assert_eq!(devices.len(), 1);
-        assert!(!devices[0].paired);
+        let registry = UdidDeviceIdRegistry::new();
+        let devices = DeviceAdapter::identify_device(&runner, &registry, UDID_A).unwrap();
+        assert!(!devices.paired);
     }
 
     #[test]
@@ -492,13 +503,15 @@ mod tests {
                 )
                 .with_response(NativeTool::IdevicePair, 0, paired_response(), ""),
         ));
-        let adapter = DeviceAdapter::new().with_process_runner(Box::new(runner));
-        let devices = adapter.discover_devices().unwrap();
-        assert_eq!(devices.len(), 1);
-        assert_eq!(devices[0].product_type.as_ref().map(ProductType::as_str), Some("iPhone15,2"));
-        assert!(devices[0].product_version.is_none());
-        assert!(devices[0].build_version.is_none());
-        assert!(devices[0].state == DeviceState::Connected);
+        let registry = UdidDeviceIdRegistry::new();
+        let devices = DeviceAdapter::identify_device(&runner, &registry, UDID_A).unwrap();
+        assert_eq!(
+            devices.product_type.as_ref().map(ProductType::as_str),
+            Some("iPhone15,2")
+        );
+        assert!(devices.product_version.is_none());
+        assert!(devices.build_version.is_none());
+        assert!(devices.state == DeviceState::Connected);
     }
 
     #[test]
@@ -506,12 +519,20 @@ mod tests {
         let runner = RunnerHandle(std::sync::Arc::new(
             FakeRunner::new()
                 .with_response(NativeTool::IdeviceId, 0, &format!("{UDID_A}\n"), "")
-                .with_response(NativeTool::IdeviceInfo, 1, "", &format!("device {UDID_A} not found")),
+                .with_response(
+                    NativeTool::IdeviceInfo,
+                    1,
+                    "",
+                    &format!("device {UDID_A} not found"),
+                ),
         ));
-        let adapter = DeviceAdapter::new().with_process_runner(Box::new(runner));
-        let err = adapter.discover_devices().unwrap_err();
+        let registry = UdidDeviceIdRegistry::new();
+        let err = DeviceAdapter::identify_device(&runner, &registry, UDID_A).unwrap_err();
         let message = err.to_string();
-        assert!(!message.contains(UDID_A), "error message must not leak UDID: {message}");
+        assert!(
+            !message.contains(UDID_A),
+            "error message must not leak UDID: {message}"
+        );
     }
 
     #[test]
@@ -519,10 +540,13 @@ mod tests {
         let runner = RunnerHandle(std::sync::Arc::new(
             FakeRunner::new()
                 .with_response(NativeTool::IdeviceId, 0, &format!("{UDID_A}\n"), "")
-                .with_error(NativeTool::IdeviceInfo, PortError::Timeout("ideviceinfo timed out".into())),
+                .with_error(
+                    NativeTool::IdeviceInfo,
+                    PortError::Timeout("ideviceinfo timed out".into()),
+                ),
         ));
-        let adapter = DeviceAdapter::new().with_process_runner(Box::new(runner));
-        let err = adapter.discover_devices().unwrap_err();
+        let registry = UdidDeviceIdRegistry::new();
+        let err = DeviceAdapter::identify_device(&runner, &registry, UDID_A).unwrap_err();
         assert!(matches!(err, PortError::Timeout(_)));
     }
 
@@ -531,21 +555,16 @@ mod tests {
         let runner = RunnerHandle(std::sync::Arc::new(
             FakeRunner::new()
                 .with_response(NativeTool::IdeviceId, 0, &format!("{UDID_A}\n"), "")
-                .with_response(
-                    NativeTool::IdeviceInfo,
-                    0,
-                    "ProductType: !!invalid!!\n",
-                    "",
-                )
+                .with_response(NativeTool::IdeviceInfo, 0, "ProductType: !!invalid!!\n", "")
                 .with_response(NativeTool::IdevicePair, 0, paired_response(), ""),
         ));
-        let adapter = DeviceAdapter::new().with_process_runner(Box::new(runner));
-        assert!(adapter.discover_devices().is_err());
+        let registry = UdidDeviceIdRegistry::new();
+        assert!(DeviceAdapter::identify_device(&runner, &registry, UDID_A).is_err());
     }
 
     #[test]
     fn discover_without_registered_tools_returns_diagnostic() {
-        // DeviceAdapter::new() uses ProcessRunner with an empty registry:
+        // Unit struct adapter with the default runner (empty registry):
         // the diagnostic names the missing tool, never a UDID.
         let adapter = DeviceAdapter::new();
         let err = adapter.discover_devices().unwrap_err();
@@ -590,7 +609,9 @@ mod tests {
 
     #[test]
     fn parse_ideviceinfo_simple_ignores_unknown_and_malformed_lines() {
-        let info = parse_ideviceinfo_simple("ProductType: iPhone15,2\nrandom junk\nBuildVersion: 21A350\n");
+        let info = parse_ideviceinfo_simple(
+            "ProductType: iPhone15,2\nrandom junk\nBuildVersion: 21A350\n",
+        );
         assert_eq!(info.product_type.as_deref(), Some("iPhone15,2"));
         assert_eq!(info.build_version.as_deref(), Some("21A350"));
     }
@@ -611,8 +632,14 @@ mod tests {
 
     #[test]
     fn udev_apple_vendor_is_recognized() {
-        assert!(is_apple_usb_device(&[("ID_VENDOR_ID".to_string(), "05ac".to_string())]));
-        assert!(!is_apple_usb_device(&[("ID_VENDOR_ID".to_string(), "1234".to_string())]));
+        assert!(is_apple_usb_device(&[(
+            "ID_VENDOR_ID".to_string(),
+            "05ac".to_string()
+        )]));
+        assert!(!is_apple_usb_device(&[(
+            "ID_VENDOR_ID".to_string(),
+            "1234".to_string()
+        )]));
         assert!(!is_apple_usb_device(&[]));
     }
 }
