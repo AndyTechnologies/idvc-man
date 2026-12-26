@@ -5,6 +5,7 @@ use std::collections::HashMap;
 
 use crate::policy::{ConsentGate, DefaultConsentGate, DeviceLock};
 use crate::ports::*;
+use crate::use_cases::{IdentifyDevice, WatchForDevices};
 use iphone_domain::consent::ConsentGrant;
 use iphone_domain::{
     Device, DeviceId, Operation, OperationId, OperationKind, OperationPhase, OperationRisk,
@@ -131,6 +132,18 @@ where
             )));
         }
         Ok(device)
+    }
+
+    /// Discovers all currently connected devices (read-only).
+    /// `WatchForDevices` entry point.
+    pub fn discover_devices(&self) -> Result<Vec<Device>, PortError> {
+        self.discovery.discover_devices()
+    }
+
+    /// Identifies `device_id` read-only: product info and pairing status.
+    /// `IdentifyDevice` entry point.
+    pub fn identify_device(&self, device_id: &DeviceId) -> Result<Device, PortError> {
+        self.info.identify_device(device_id)
     }
 
     /// Register a new operation for `device_id` with the given `kind` and
@@ -370,11 +383,63 @@ where
     }
 }
 
+impl<D, I, P, B, BI, BC, FC, FD, II, R, PR, FS, UE, NC, DA, CJ, OJ>
+    WatchForDevices for Coordinator<D, I, P, B, BI, BC, FC, FD, II, R, PR, FS, UE, NC, DA, CJ, OJ>
+where
+    D: DeviceDiscoveryPort,
+    I: DeviceInfoPort,
+    P: PairingPort,
+    B: BackupPort,
+    BI: BackupInspectionPort,
+    BC: BackupCatalogPort,
+    FC: FirmwareCatalogPort,
+    FD: FirmwareDownloadPort,
+    II: IpswInspectionPort,
+    R: RestorePort,
+    PR: ProcessRunnerPort,
+    FS: FileSystemPort,
+    UE: UsbEventPort,
+    NC: NetworkConsentPort,
+    DA: DestructiveApprovalPort,
+    CJ: ClockPort,
+    OJ: OperationJournalPort,
+{
+    fn execute(&self) -> Result<Vec<Device>, PortError> {
+        self.discover_devices()
+    }
+}
+
+impl<D, I, P, B, BI, BC, FC, FD, II, R, PR, FS, UE, NC, DA, CJ, OJ>
+    IdentifyDevice for Coordinator<D, I, P, B, BI, BC, FC, FD, II, R, PR, FS, UE, NC, DA, CJ, OJ>
+where
+    D: DeviceDiscoveryPort,
+    I: DeviceInfoPort,
+    P: PairingPort,
+    B: BackupPort,
+    BI: BackupInspectionPort,
+    BC: BackupCatalogPort,
+    FC: FirmwareCatalogPort,
+    FD: FirmwareDownloadPort,
+    II: IpswInspectionPort,
+    R: RestorePort,
+    PR: ProcessRunnerPort,
+    FS: FileSystemPort,
+    UE: UsbEventPort,
+    NC: NetworkConsentPort,
+    DA: DestructiveApprovalPort,
+    CJ: ClockPort,
+    OJ: OperationJournalPort,
+{
+    fn execute(&self, device_id: &DeviceId) -> Result<Device, PortError> {
+        self.identify_device(device_id)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use iphone_domain::consent::ConsentScope;
-    use iphone_domain::{OperationKind, OperationRisk};
+    use iphone_domain::{DeviceState, FirmwareBuild, OperationKind, OperationRisk, ProductType};
     use std::ffi::OsString;
     use time::Duration;
     use uuid::Uuid;
@@ -752,5 +817,214 @@ mod tests {
         let err = coord.execute_mutating_operation(op_id, device_b, Some(&token));
         assert!(err.is_err());
         assert!(matches!(err, Err(PortError::DeviceNotAvailable(_))));
+    }
+
+    /// Discovery fake: returns scripted devices or an error.
+    struct FakeDiscovery {
+        devices: std::sync::Mutex<Vec<Device>>,
+        fail: std::sync::Mutex<bool>,
+    }
+
+    impl DeviceDiscoveryPort for FakeDiscovery {
+        fn discover_devices(&self) -> Result<Vec<Device>, PortError> {
+            if *self.fail.lock().unwrap() {
+                return Err(PortError::NativeTool("discovery failed".into()));
+            }
+            Ok(self.devices.lock().unwrap().clone())
+        }
+    }
+
+    /// Info fake: returns one scripted device or an error.
+    struct FakeInfo {
+        device: std::sync::Mutex<Option<Device>>,
+        fail: std::sync::Mutex<bool>,
+    }
+
+    impl DeviceInfoPort for FakeInfo {
+        fn identify_device(&self, _device_id: &DeviceId) -> Result<Device, PortError> {
+            if *self.fail.lock().unwrap() {
+                return Err(PortError::NotImplemented("identify failed".into()));
+            }
+            self.device
+                .lock()
+                .unwrap()
+                .clone()
+                .ok_or(PortError::DeviceNotAvailable("unknown device".into()))
+        }
+    }
+
+    #[test]
+    fn coordinator_discover_devices_returns_discovered_devices() {
+        let product_type = ProductType::new("iPhone15,2".into()).unwrap();
+        let device = Device::new(
+            Some(product_type),
+            Some("17.0".into()),
+            Some(FirmwareBuild("21A350".into())),
+            DeviceState::Connected,
+            true,
+        );
+        let discovery = FakeDiscovery {
+            devices: std::sync::Mutex::new(vec![device.clone()]),
+            fail: std::sync::Mutex::new(false),
+        };
+        let coord = Coordinator::new(
+            discovery,
+            FakePorts,
+            FakePorts,
+            FakePorts,
+            FakePorts,
+            FakePorts,
+            FakePorts,
+            FakePorts,
+            FakePorts,
+            FakePorts,
+            FakePorts,
+            FakePorts,
+            FakePorts,
+            FakePorts,
+            FakePorts,
+            FakeClock(time::OffsetDateTime::now_utc()),
+            FakeJournal,
+        );
+        let found = coord.discover_devices().unwrap();
+        assert_eq!(found, vec![device]);
+    }
+
+    #[test]
+    fn coordinator_discover_devices_error_propagates() {
+        let discovery = FakeDiscovery {
+            devices: std::sync::Mutex::new(Vec::new()),
+            fail: std::sync::Mutex::new(true),
+        };
+        let coord = Coordinator::new(
+            discovery,
+            FakePorts,
+            FakePorts,
+            FakePorts,
+            FakePorts,
+            FakePorts,
+            FakePorts,
+            FakePorts,
+            FakePorts,
+            FakePorts,
+            FakePorts,
+            FakePorts,
+            FakePorts,
+            FakePorts,
+            FakePorts,
+            FakeClock(time::OffsetDateTime::now_utc()),
+            FakeJournal,
+        );
+        let err = coord.discover_devices().unwrap_err();
+        assert!(matches!(err, PortError::NativeTool(_)));
+    }
+
+    #[test]
+    fn coordinator_identify_device_passthrough() {
+        let product_type = ProductType::new("iPhone15,2".into()).unwrap();
+        let device = Device::new(
+            Some(product_type),
+            Some("17.0".into()),
+            Some(FirmwareBuild("21A350".into())),
+            DeviceState::Connected,
+            true,
+        );
+        let info = FakeInfo {
+            device: std::sync::Mutex::new(Some(device.clone())),
+            fail: std::sync::Mutex::new(false),
+        };
+        let coord = Coordinator::new(
+            FakePorts,
+            info,
+            FakePorts,
+            FakePorts,
+            FakePorts,
+            FakePorts,
+            FakePorts,
+            FakePorts,
+            FakePorts,
+            FakePorts,
+            FakePorts,
+            FakePorts,
+            FakePorts,
+            FakePorts,
+            FakePorts,
+            FakeClock(time::OffsetDateTime::now_utc()),
+            FakeJournal,
+        );
+        let identified = coord.identify_device(&device.id).unwrap();
+        assert_eq!(identified, device);
+    }
+
+    #[test]
+    fn coordinator_identify_device_error_propagates() {
+        let info = FakeInfo {
+            device: std::sync::Mutex::new(None),
+            fail: std::sync::Mutex::new(true),
+        };
+        let coord = Coordinator::new(
+            FakePorts,
+            info,
+            FakePorts,
+            FakePorts,
+            FakePorts,
+            FakePorts,
+            FakePorts,
+            FakePorts,
+            FakePorts,
+            FakePorts,
+            FakePorts,
+            FakePorts,
+            FakePorts,
+            FakePorts,
+            FakePorts,
+            FakeClock(time::OffsetDateTime::now_utc()),
+            FakeJournal,
+        );
+        let err = coord.identify_device(&DeviceId::new()).unwrap_err();
+        assert!(matches!(err, PortError::NotImplemented(_)));
+    }
+
+    #[test]
+    fn coordinator_implements_watch_for_devices_and_identify_device() {
+        let product_type = ProductType::new("iPhone15,2".into()).unwrap();
+        let device = Device::new(
+            Some(product_type),
+            Some("17.0".into()),
+            Some(FirmwareBuild("21A350".into())),
+            DeviceState::Connected,
+            true,
+        );
+        let info = FakeInfo {
+            device: std::sync::Mutex::new(Some(device.clone())),
+            fail: std::sync::Mutex::new(false),
+        };
+        let discovery = FakeDiscovery {
+            devices: std::sync::Mutex::new(vec![device.clone()]),
+            fail: std::sync::Mutex::new(false),
+        };
+        let coord = Coordinator::new(
+            discovery,
+            info,
+            FakePorts,
+            FakePorts,
+            FakePorts,
+            FakePorts,
+            FakePorts,
+            FakePorts,
+            FakePorts,
+            FakePorts,
+            FakePorts,
+            FakePorts,
+            FakePorts,
+            FakePorts,
+            FakePorts,
+            FakeClock(time::OffsetDateTime::now_utc()),
+            FakeJournal,
+        );
+        let found: Vec<Device> = WatchForDevices::execute(&coord).unwrap();
+        assert_eq!(found, vec![device.clone()]);
+        let identified = IdentifyDevice::execute(&coord, &device.id).unwrap();
+        assert_eq!(identified, device);
     }
 }
