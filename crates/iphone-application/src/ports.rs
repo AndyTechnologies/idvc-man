@@ -26,6 +26,11 @@ pub trait DeviceDiscoveryPort {
     fn discover_devices(&self) -> Result<Vec<Device>, PortError>;
 }
 
+/// Read-only device identification: reports `ProductType`,
+/// `ProductVersion` and `BuildVersion` per `DeviceId`. The fields are
+/// `Option` when the device reports none (Recovery/DFU, or not yet
+/// identified). This is the port the adapter implements to identify a
+/// device by client-side `DeviceId`; raw UDIDs never cross it.
 pub trait DeviceInfoPort {
     fn identify_device(&self, device_id: &iphone_domain::DeviceId) -> Result<Device, PortError>;
 }
@@ -130,11 +135,28 @@ pub trait OperationJournalPort {
 
 // Re-exported so adapters can build synthetic usb events in tests.
 pub mod usb_event {
+    use iphone_domain::DeviceId;
+
+    /// USB device event reported by the discovery subsystem.
+    ///
+    /// Events carry `DeviceId` when the adapter has identified the device.
+    /// Raw UDIDs/serials never appear in USB events.
     #[derive(Debug, Clone, PartialEq, Eq)]
     pub enum Event {
-        DeviceAdded,
-        DeviceRemoved,
-        DeviceReenumerated,
+        /// A device was connected on the USB bus; `device_id` is `None`
+        /// until the adapter identifies the device.
+        DeviceConnected { device_id: Option<DeviceId> },
+        /// A device was disconnected from the USB bus.
+        DeviceDisconnected { device_id: Option<DeviceId> },
+        /// A connected device was re-identified (for example new product
+        /// information after a reconnect).
+        DeviceUpdated { device_id: DeviceId },
+        /// A device was re-enumerated on the bus without identity change.
+        DeviceReenumerated { device_id: Option<DeviceId> },
+        /// Device discovery became unavailable (native tools missing).
+        DiscoveryUnavailable,
+        /// Device discovery is available again.
+        DiscoveryRecovered,
     }
 }
 
