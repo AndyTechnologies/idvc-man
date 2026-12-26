@@ -185,7 +185,10 @@ mod tests {
         );
         assert!(matches!(device.state, DeviceState::Connected));
         assert!(device.paired);
-        assert_eq!(device.product_type.as_ref().map(ProductType::as_str), Some("iPhone15,2"));
+        assert_eq!(
+            device.product_type.as_ref().map(ProductType::as_str),
+            Some("iPhone15,2")
+        );
         assert_eq!(device.product_version.as_deref(), Some("17.0"));
         assert_eq!(device.build_version, Some(FirmwareBuild("21A350".into())));
         assert!(device.is_usable());
@@ -195,9 +198,27 @@ mod tests {
     fn device_is_usable_when_connected_or_paired() {
         let pt = ProductType::new("iPhone15,2".into()).unwrap();
         let build = FirmwareBuild("22A339".into());
-        let connected = Device::new(Some(pt.clone()), Some("18.0".into()), Some(build.clone()), DeviceState::Connected, false);
-        let paired = Device::new(Some(pt.clone()), Some("18.0".into()), Some(build.clone()), DeviceState::Paired, true);
-        let disconnected = Device::new(Some(pt), Some("18.0".into()), Some(build), DeviceState::Disconnected, false);
+        let connected = Device::new(
+            Some(pt.clone()),
+            Some("18.0".into()),
+            Some(build.clone()),
+            DeviceState::Connected,
+            false,
+        );
+        let paired = Device::new(
+            Some(pt.clone()),
+            Some("18.0".into()),
+            Some(build.clone()),
+            DeviceState::Paired,
+            true,
+        );
+        let disconnected = Device::new(
+            Some(pt),
+            Some("18.0".into()),
+            Some(build),
+            DeviceState::Disconnected,
+            false,
+        );
         assert!(connected.is_usable());
         assert!(paired.is_usable());
         assert!(!disconnected.is_usable());
@@ -219,7 +240,8 @@ mod tests {
 
     #[test]
     fn pairing_flag_is_orthogonal_to_state() {
-        let disconnected_but_paired = Device::new(None, None, None, DeviceState::Disconnected, true);
+        let disconnected_but_paired =
+            Device::new(None, None, None, DeviceState::Disconnected, true);
         assert!(!disconnected_but_paired.is_usable());
         assert!(disconnected_but_paired.is_paired());
     }

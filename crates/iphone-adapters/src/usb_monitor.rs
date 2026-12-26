@@ -133,7 +133,10 @@ impl Drop for UsbMonitor {
 
 /// Runs the udev receive loop on the worker thread.
 #[cfg(feature = "udev-backend")]
-fn run_monitor_loop(state: Arc<Mutex<MonitorState>>, stopped: Arc<AtomicBool>) -> Result<(), PortError> {
+fn run_monitor_loop(
+    state: Arc<Mutex<MonitorState>>,
+    stopped: Arc<AtomicBool>,
+) -> Result<(), PortError> {
     let socket = MonitorBuilder::new()
         .map_err(|e| PortError::NativeTool(format!("udev monitor failed: {e}")))?
         .match_subsystem("usb")
@@ -229,9 +232,6 @@ mod tests {
     #[test]
     fn start_without_udev_backend_is_not_implemented() {
         let monitor = UsbMonitor::new();
-        assert!(matches!(
-            monitor.start(),
-            Err(PortError::NotImplemented(_))
-        ));
+        assert!(matches!(monitor.start(), Err(PortError::NotImplemented(_))));
     }
 }
