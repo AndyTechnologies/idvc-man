@@ -8,7 +8,7 @@ use crate::error::DomainError;
 use crate::firmware::FirmwareBuild;
 
 /// Unique, client-side identifier for a device. Never the raw UDID/serial.
-#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct DeviceId(pub Uuid);
 
 #[allow(clippy::new_without_default)]
@@ -19,8 +19,11 @@ impl DeviceId {
 }
 
 /// ProductType, e.g. `iPhone15,2`. The key used to query the IPSW catalog.
+///
+/// The inner value is private so callers cannot bypass `ProductType::new()`
+/// validation and construct malformed identifiers directly.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
-pub struct ProductType(pub String);
+pub struct ProductType(String);
 
 impl ProductType {
     pub fn new(value: String) -> Result<Self, DomainError> {
@@ -30,6 +33,11 @@ impl ProductType {
             ));
         }
         Ok(Self(value))
+    }
+
+    /// Returns the product type string (e.g. `iPhone15,2`).
+    pub fn as_str(&self) -> &str {
+        &self.0
     }
 }
 
@@ -91,7 +99,7 @@ mod tests {
     #[test]
     fn product_type_accepts_valid() {
         let pt = ProductType::new("iPhone15,2".into()).unwrap();
-        assert_eq!(pt.0, "iPhone15,2");
+        assert_eq!(pt.as_str(), "iPhone15,2");
     }
 
     #[test]

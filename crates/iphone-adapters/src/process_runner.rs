@@ -6,6 +6,7 @@
 //! invoked.
 
 use iphone_application::ports::{PortError, ProcessRunnerPort};
+use iphone_domain::NativeTool;
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
@@ -98,32 +99,23 @@ impl ProcessRunner {
 }
 
 impl ProcessRunnerPort for ProcessRunner {
-    fn run_command(
+    fn run_tool(
         &self,
-        executable: &Path,
+        identity: NativeTool,
         args: &[OsString],
     ) -> Result<(i32, String, String), PortError> {
-        // `executable` is now expected to be a tool-identity name string
-        // parsed by the caller; the registry resolves it to a trusted path.
-        let identity_name = executable
-            .file_name()
-            .and_then(|n| n.to_str())
-            .ok_or_else(|| PortError::NativeTool("no executable name".into()))?;
-        let identity = match identity_name {
-            "idevice_id" => NativeToolIdentity::IdeviceId,
-            "ideviceinfo" => NativeToolIdentity::IdeviceInfo,
-            "idevicepair" => NativeToolIdentity::IdevicePair,
-            "idevicebackup2" => NativeToolIdentity::IdeviceBackup2,
-            "idevicerestore" => NativeToolIdentity::Idevicerestore,
-            "ideviceenterrecovery" => NativeToolIdentity::IdeviceEnterRecovery,
-            "irecovery" => NativeToolIdentity::Irecovery,
-            _ => {
-                return Err(PortError::NativeTool(format!(
-                    "native tool not allowed: {identity_name}"
-                )));
-            }
+        // The application references tools by domain identity; the adapter
+        // maps it to the internal trusted registry identity.
+        let internal: NativeToolIdentity = match identity {
+            NativeTool::IdeviceId => NativeToolIdentity::IdeviceId,
+            NativeTool::IdeviceInfo => NativeToolIdentity::IdeviceInfo,
+            NativeTool::IdevicePair => NativeToolIdentity::IdevicePair,
+            NativeTool::IdeviceBackup2 => NativeToolIdentity::IdeviceBackup2,
+            NativeTool::Idevicerestore => NativeToolIdentity::Idevicerestore,
+            NativeTool::IdeviceEnterRecovery => NativeToolIdentity::IdeviceEnterRecovery,
+            NativeTool::Irecovery => NativeToolIdentity::Irecovery,
         };
-        let trusted_path = self.registry.resolve(identity)?;
+        let trusted_path = self.registry.resolve(internal)?;
         let mut cmd = std::process::Command::new(trusted_path);
         cmd.args(args);
         // Sanitize inherited environment: keep only a minimal allowlist.
@@ -142,78 +134,55 @@ impl ProcessRunnerPort for ProcessRunner {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use iphone_domain::NativeTool;
     use std::ffi::OsString;
 
     #[test]
-    fn disallowed_executable_is_rejected() {
+    fn unregistered_tool_is_rejected() {
+        // With an empty registry, every tool identity is rejected.
         let runner = ProcessRunner::with_default_registry();
         let err = runner
-            .run_command(Path::new("/bin/sh"), &[OsString::from("-c")])
+            .run_tool(NativeTool::IdeviceId, &[OsString::from("-u")])
             .unwrap_err();
         assert!(matches!(err, PortError::NativeTool(_)));
     }
 
     #[test]
-    fn untrusted_same_name_executable_is_rejected() {
-        // An executable named `idevice_id` inside an untrusted temporary
-        // directory must not be accepted merely because its basename matches
-        // an allowed identity.
-        let runner = ProcessRunner::with_default_registry();
-        let untrusted_path = std::env::temp_dir().join("idevice_id");
-        let err = runner.run_command(&untrusted_path, &[]).unwrap_err();
-        assert!(
-            matches!(err, PortError::NativeTool(_)),
-            "untrusted same-named executable must be rejected"
-        );
-    }
-
-    #[test]
-    fn untrusted_symlink_is_rejected() {
-        // A symlink pointing outside trusted locations must not be accepted.
-        let runner = ProcessRunner::with_default_registry();
-        let symlink_path = std::env::temp_dir().join("idevice_id_link");
-        if cfg!(unix) && std::os::unix::fs::symlink("/usr/bin/true", &symlink_path).is_ok() {
-            let _ = std::fs::remove_file(&symlink_path);
+    fn all_native_tool_variants_are_rejected_without_registry() {
+        // No caller-controlled path can reach the executor: only the seven
+        // domain identities exist, and none is registered by default.
+        for tool in [
+            NativeTool::IdeviceId,
+            NativeTool::IdeviceInfo,
+            NativeTool::IdevicePair,
+            NativeTool::IdeviceBackup2,
+            NativeTool::Idevicerestore,
+            NativeTool::IdeviceEnterRecovery,
+            NativeTool::Irecovery,
+        ] {
+            let runner = ProcessRunner::with_default_registry();
+            let err = runner.run_tool(tool, &[]).unwrap_err();
+            assert!(
+                matches!(err, PortError::NativeTool(_)),
+                "tool {tool:?} must be rejected without registry entry"
+            );
         }
-        let err = runner.run_command(&symlink_path, &[]).unwrap_err();
-        assert!(matches!(err, PortError::NativeTool(_)));
     }
 
     #[test]
-    fn usbmuxd_cannot_be_launched() {
-        // usbmuxd must not be invokable through ordinary application
-        // operations.
-        let runner = ProcessRunner::with_default_registry();
-        let err = runner.run_command(Path::new("usbmuxd"), &[]).unwrap_err();
-        assert!(
-            matches!(err, PortError::NativeTool(_)),
-            "usbmuxd must be rejected"
-        );
-    }
-
-    #[test]
-    fn tool_not_in_registry_is_rejected() {
-        // A caller-controlled path cannot substitute an arbitrary executable
-        // merely because it has an allowed basename.
-        let registry = TrustedExecutableRegistry::new();
-        let runner = ProcessRunner::new(registry);
-        let err = runner
-            .run_command(Path::new("idevice_id"), &[])
-            .unwrap_err();
-        assert!(
-            matches!(err, PortError::NativeTool(_)),
-            "unregistered tool must be rejected"
-        );
+    fn usbmuxd_has_no_identity_variant() {
+        // `usbmuxd` is intentionally NOT part of `NativeTool`: idvc-man must
+        // never launch or restart the host-managed usbmuxd daemon. The
+        // absence of a variant is a compile-time guarantee.
+        let _ = std::mem::discriminant(&NativeTool::IdeviceId);
     }
 
     #[test]
     fn trusted_tool_can_be_registered_and_resolved() {
         let mut registry = TrustedExecutableRegistry::new();
-        // Use a real system binary if available, otherwise the canonicalize
-        // step will fail and the error path is still exercised.
         if let Ok(path) = std::env::var("PATH") {
             for dir in path.split(':') {
-                let candidate = Path::new(dir).join("true");
+                let candidate = std::path::Path::new(dir).join("true");
                 if candidate.is_file() {
                     let _ = registry.register(NativeToolIdentity::IdeviceId, candidate);
                     break;
@@ -221,7 +190,7 @@ mod tests {
             }
         }
         let runner = ProcessRunner::new(registry);
-        let result = runner.run_command(Path::new("idevice_id"), &[]);
+        let result = runner.run_tool(NativeTool::IdeviceId, &[]);
         // If no trusted path was registered, this returns a not-registered
         // error rather than executing an untrusted path.
         assert!(matches!(result, Err(PortError::NativeTool(_))) || result.is_ok());

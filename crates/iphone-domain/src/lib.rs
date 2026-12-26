@@ -29,4 +29,7 @@ pub use consent::{ApprovalToken, ConsentGrant, ConsentScope};
 pub use device::{Device, DeviceId, DeviceState, ProductType};
 pub use error::DomainError;
 pub use firmware::{Firmware, FirmwareBuild, FirmwareId, SignedState};
-pub use operation::{Operation, OperationId, OperationPhase, OperationRisk, OperationState};
+pub use operation::{
+    NativeTool, Operation, OperationId, OperationKind, OperationPhase, OperationRisk,
+    OperationState,
+};

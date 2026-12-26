@@ -78,10 +78,13 @@ pub trait RestorePort {
     ) -> Result<(), PortError>;
 }
 
+/// Run a trusted native tool by identity, never by an arbitrary path.
+/// The adapter resolves `identity` to a verified executable via
+/// `TrustedExecutableRegistry` and invokes it with structured arguments.
 pub trait ProcessRunnerPort {
-    fn run_command(
+    fn run_tool(
         &self,
-        executable: &std::path::Path,
+        identity: iphone_domain::NativeTool,
         args: &[std::ffi::OsString],
     ) -> Result<(i32, String, String), PortError>;
 }
