@@ -22,6 +22,11 @@ impl DeviceId {
 ///
 /// The inner value is private so callers cannot bypass `ProductType::new()`
 /// validation and construct malformed identifiers directly.
+///
+/// Valid format: starts with a letter, followed by alphanumeric characters,
+/// commas, or hyphens (e.g. `iPhone15,2`, `iPad13,8`). This is intentionally
+/// permissive enough to accept future Apple product identifiers while
+/// rejecting empty or clearly malformed values.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct ProductType(String);
 
@@ -30,6 +35,20 @@ impl ProductType {
         if value.is_empty() {
             return Err(DomainError::UnsupportedDeviceState(
                 "ProductType must not be empty".into(),
+            ));
+        }
+        let mut chars = value.chars();
+        match chars.next() {
+            Some(c) if c.is_ascii_alphabetic() => {}
+            _ => {
+                return Err(DomainError::UnsupportedDeviceState(
+                    "ProductType must start with a letter".into(),
+                ));
+            }
+        }
+        if !chars.all(|c| c.is_ascii_alphanumeric() || c == ',' || c == '-') {
+            return Err(DomainError::UnsupportedDeviceState(
+                "ProductType contains invalid characters".into(),
             ));
         }
         Ok(Self(value))
