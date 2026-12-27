@@ -107,7 +107,14 @@ jobs:
       - name: Stage binary into deb directory
         run: mkdir -p packaging/deb/usr/bin && cp target/release/idvc-man packaging/deb/usr/bin/
       - name: Compute ELF shared library dependencies
-        run: dpkg-shlibdeps packaging/deb/usr/bin/idvc-man
+        run: |
+          # dpkg-shlibdeps expects a debian/control context in the CWD.
+          # Build a minimal Debian source context from the staging root so
+          # shared library dependencies are computed and can be propagated
+          # into the DEBIAN/control Depends field.
+          mkdir -p packaging/deb/debian
+          cp packaging/deb/DEBIAN/control packaging/deb/debian/control
+          (cd packaging/deb && dpkg-shlibdeps usr/bin/idvc-man)
       - name: Build .deb (dpkg-deb)
         run: fakeroot dpkg-deb --build packaging/deb idvc-man_0.1.0_amd64.deb
       - name: Verify .deb metadata and contents
