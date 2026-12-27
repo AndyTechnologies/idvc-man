@@ -26,6 +26,9 @@ ureq = { version = "2", default-features = false, features = ["tls"] }
 zip = "0.6"
 tempfile = "3"
 udev = { version = "0.9" }
+# libc: POSIX bindings used only behind the udev-backend feature for poll()
+# on the udev monitor socket and a self-pipe wake-up. Not an async runtime.
+libc = { version = "0.2" }
 plist = { version = "1.2" }
 
 # Presentation / GPUI.

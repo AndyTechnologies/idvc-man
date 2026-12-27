@@ -18,3 +18,7 @@ iphone-adapters = { path = "../../crates/iphone-adapters" }
 # iphone-gpui is re-added when the presentation layer is wired in ODD-07.
 
 [dev-dependencies]
+
+[features]
+default = []
+udev-backend = ["iphone-adapters/udev-backend"]

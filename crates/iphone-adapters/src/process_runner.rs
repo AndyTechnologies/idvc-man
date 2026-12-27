@@ -93,6 +93,7 @@ pub const ALLOWED_TOOL_IDENTITIES: &[NativeToolIdentity] = &[
 
 /// Secure process runner that only invokes executables resolved through a
 /// trusted registry. Callers supply a `NativeToolIdentity`, never a path.
+#[derive(Clone)]
 pub struct ProcessRunner {
     registry: TrustedExecutableRegistry,
 }
@@ -147,7 +148,9 @@ impl ProcessRunnerPort for ProcessRunner {
         cmd.stdout(Stdio::piped());
         cmd.stderr(Stdio::piped());
 
-        let mut child = cmd.spawn().map_err(|e| PortError::NativeTool(e.to_string()))?;
+        let mut child = cmd
+            .spawn()
+            .map_err(|e| PortError::NativeTool(e.to_string()))?;
 
         let stdout_reader = child
             .stdout
@@ -166,14 +169,19 @@ impl ProcessRunnerPort for ProcessRunner {
         // not consume `child`, so we can still kill it on timeout.
         let start = Instant::now();
         let status = loop {
-            match child.try_wait().map_err(|e| {
-                PortError::NativeTool(format!("cannot poll native tool: {e}"))
-            })? {
+            match child
+                .try_wait()
+                .map_err(|e| PortError::NativeTool(format!("cannot poll native tool: {e}")))?
+            {
                 Some(status) => break status,
                 None => {
                     if start.elapsed() >= timeout {
-                        child.kill().map_err(|e| PortError::NativeTool(e.to_string()))?;
-                        child.wait().map_err(|e| PortError::NativeTool(e.to_string()))?;
+                        child
+                            .kill()
+                            .map_err(|e| PortError::NativeTool(e.to_string()))?;
+                        child
+                            .wait()
+                            .map_err(|e| PortError::NativeTool(e.to_string()))?;
                         let _ = stdout_handle.join();
                         let _ = stderr_handle.join();
                         return Err(PortError::Timeout("native tool exceeded deadline".into()));
@@ -192,11 +200,7 @@ impl ProcessRunnerPort for ProcessRunner {
             .map_err(|e| PortError::NativeTool(format!("{e:?}")))?
             .map_err(|e| PortError::NativeTool(e.to_string()))?;
 
-        Ok((
-            status.code().unwrap_or(-1),
-            stdout,
-            stderr,
-        ))
+        Ok((status.code().unwrap_or(-1), stdout, stderr))
     }
 }
 

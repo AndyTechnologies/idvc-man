@@ -4,9 +4,10 @@
 //! libimobiledevice (`idevice_id`, `ideviceinfo`, `idevicepair`).
 //!
 //! Design notes:
-//! - `DeviceAdapter` is a unit struct: the composition root composes it as
-//!   a value (`Coordinator::new(DeviceAdapter, ...)`), so all mutable state
-//!   (the UDID registry) lives in a static here.
+//! - `DeviceAdapter` holds a `ProcessRunnerPort` injected by the composition
+//!   root. It never creates its own runner, so the production path can
+//!   execute `idevice_id`/`ideviceinfo`/`idevicepair` through the trusted
+//!   registry configured at startup.
 //! - udev is a reconciliation signal only: discovery never trusts udev
 //!   alone and never fails because of it; libimobiledevice is authoritative
 //!   for identity.
@@ -16,48 +17,83 @@
 //!   BuildVersion (read-only). `idevicepair -u <UDID> validate` reports the
 //!   pairing status (read-only).
 //! - UDIDs are mapped to client-side `DeviceId`s privately inside this
-//!   adapter. UDIDs never leak into the domain, the application layer,
-//!   logs, or error messages.
+//!   adapter instance. UDIDs never leak into the domain, the application
+//!   layer, logs, or error messages.
 //! - The udev-backed code is feature-gated behind `udev-backend` so the
 //!   workspace compiles without libudev.
 
 use std::collections::{HashMap, HashSet};
 use std::ffi::OsString;
-use std::sync::{Mutex, OnceLock};
+use std::sync::Mutex;
 
 use crate::process_runner::ProcessRunner;
-use iphone_application::ports::{DeviceDiscoveryPort, PortError, ProcessRunnerPort};
-use iphone_domain::{Device, DeviceId, DeviceState, FirmwareBuild, NativeTool, ProductType};
+use iphone_application::ports::{
+    DeviceDiscoveryPort, DeviceInfoPort, PortError, ProcessRunnerPort,
+};
+use iphone_domain::{
+    Device, DeviceId, DeviceState, FirmwareBuild, NativeTool, PairingStatus, ProductType,
+};
 
-/// UDID -> DeviceId registry shared by all discovery calls. `DeviceAdapter`
-/// is a unit struct, so the registry lives here.
+/// UDID -> DeviceId registry, scoped to one `DeviceAdapter` instance.
 ///
-/// Monotonic: a device keeps its `DeviceId` across reconnects while it is
-/// tracked here. UDIDs never leave this adapter.
-static REGISTRY: OnceLock<UdidDeviceIdRegistry> = OnceLock::new();
-
-/// UDID -> DeviceId mapping. Monotonic by design.
+/// Not static: the adapter's lifetime bounds the registry, so entries can
+/// be cleaned up on disconnect/shutdown. UDIDs never leave this adapter.
 struct UdidDeviceIdRegistry {
     map: Mutex<HashMap<String, DeviceId>>,
+    reverse: Mutex<HashMap<DeviceId, String>>,
+    order: Mutex<Vec<String>>, // insertion order, for FIFO expiry
 }
 
 impl UdidDeviceIdRegistry {
     fn new() -> Self {
         Self {
             map: Mutex::new(HashMap::new()),
+            reverse: Mutex::new(HashMap::new()),
+            order: Mutex::new(Vec::new()),
         }
     }
 
     /// Returns the stable `DeviceId` for `udid`, assigning a new one on
-    /// first sight. Same UDID always yields the same `DeviceId`.
+    /// first sight. Same UDID always yields the same `DeviceId` while the
+    /// adapter instance lives.
     fn device_id_for(&self, udid: &str) -> DeviceId {
         let mut map = self.map.lock().expect("UDID registry mutex poisoned");
+        let mut reverse = self.reverse.lock().expect("UDID reverse mutex poisoned");
+        let mut order = self.order.lock().expect("UDID order mutex poisoned");
         if let Some(&id) = map.get(udid) {
             return id;
         }
         let id = DeviceId::new();
         map.insert(udid.to_string(), id);
+        reverse.insert(id, udid.to_string());
+        order.push(udid.to_string());
         id
+    }
+
+    /// Returns the UDID for a `device_id`, if known.
+    fn udid_for(&self, device_id: &DeviceId) -> Option<String> {
+        self.reverse
+            .lock()
+            .expect("UDID reverse mutex poisoned")
+            .get(device_id)
+            .cloned()
+    }
+
+    /// Removes a UDID from the registry (device disconnected/shutdown).
+    fn remove(&self, udid: &str) {
+        let mut map = self.map.lock().expect("UDID registry mutex poisoned");
+        let mut reverse = self.reverse.lock().expect("UDID reverse mutex poisoned");
+        let mut order = self.order.lock().expect("UDID order mutex poisoned");
+        if let Some(id) = map.get(udid) {
+            reverse.remove(id);
+        }
+        map.remove(udid);
+        order.retain(|u| u != udid);
+    }
+
+    /// Number of tracked UDIDs (for tests / observability).
+    fn len(&self) -> usize {
+        self.map.lock().expect("UDID registry mutex poisoned").len()
     }
 }
 
@@ -69,12 +105,19 @@ pub(crate) struct IdeviceInfo {
     build_version: Option<String>,
 }
 
-/// Device adapter: unit struct composed by the composition root.
-pub struct DeviceAdapter;
+/// Device adapter: composed by the composition root with an injected
+/// `ProcessRunnerPort`.
+pub struct DeviceAdapter {
+    runner: Box<dyn ProcessRunnerPort>,
+    registry: UdidDeviceIdRegistry,
+}
 
 impl DeviceAdapter {
-    pub fn new() -> Self {
-        Self
+    pub fn new(runner: Box<dyn ProcessRunnerPort>) -> Self {
+        Self {
+            runner,
+            registry: UdidDeviceIdRegistry::new(),
+        }
     }
 }
 
@@ -87,20 +130,25 @@ impl DeviceDiscoveryPort for DeviceAdapter {
         #[cfg(not(feature = "udev-backend"))]
         let _udev_signal: Option<usize> = None;
 
-        // No runner is injected at the composition root today; discovery
-        // then reports a diagnostic for the missing native tools instead of
-        // failing silently or launching anything itself.
-        let runner = ProcessRunner::with_default_registry();
-        let udids = Self::list_usb_udids(&runner)?;
+        let udids = Self::list_usb_udids(self.runner.as_ref())?;
         let mut devices = Vec::with_capacity(udids.len());
         for udid in udids {
-            devices.push(Self::identify_device(
-                &runner,
-                REGISTRY.get_or_init(UdidDeviceIdRegistry::new),
+            devices.push(Self::identify_device_by_udid(
+                self.runner.as_ref(),
+                &self.registry,
                 &udid,
             )?);
         }
         Ok(devices)
+    }
+}
+
+impl DeviceInfoPort for DeviceAdapter {
+    fn identify_device(&self, device_id: &DeviceId) -> Result<Device, PortError> {
+        let udid = self.registry.udid_for(device_id).ok_or_else(|| {
+            PortError::DeviceNotAvailable(format!("device {device_id:?} not known"))
+        })?;
+        Self::identify_device_by_udid(self.runner.as_ref(), &self.registry, &udid)
     }
 }
 
@@ -162,13 +210,13 @@ impl DeviceAdapter {
 
     /// Identifies one USB device by UDID: product info via ideviceinfo,
     /// pairing status via idevicepair (read-only validate).
-    fn identify_device(
+    fn identify_device_by_udid(
         runner: &dyn ProcessRunnerPort,
         registry: &UdidDeviceIdRegistry,
         udid: &str,
     ) -> Result<Device, PortError> {
         let info = Self::read_device_info(runner, udid)?;
-        let paired = Self::pairing_status(runner, udid)?;
+        let pairing = Self::pairing_status(runner, udid)?;
         let device_id = registry.device_id_for(udid);
         let product_type = info
             .product_type
@@ -182,9 +230,8 @@ impl DeviceAdapter {
             info.product_version,
             info.build_version.map(FirmwareBuild),
             DeviceState::Connected,
-            paired,
+            pairing,
         );
-        // The registry assigns the stable client-side id for this UDID.
         device.id = device_id;
         Ok(device)
     }
@@ -212,9 +259,14 @@ impl DeviceAdapter {
     }
 
     /// Read-only pairing status via `idevicepair -u <UDID> validate`.
-    /// Exit code 0 means paired/trusted; any other code means pairing is
-    /// required. Tool errors propagate (for example an unregistered tool).
-    fn pairing_status(runner: &dyn ProcessRunnerPort, udid: &str) -> Result<bool, PortError> {
+    ///
+    /// Exit code 0 means `Paired`; any other exit code means `NotPaired`.
+    /// Tool/transport errors propagate as `PortError` (they are not
+    /// collapsed into `NotPaired`).
+    fn pairing_status(
+        runner: &dyn ProcessRunnerPort,
+        udid: &str,
+    ) -> Result<PairingStatus, PortError> {
         let (status, _stdout, _stderr) = runner.run_tool(
             NativeTool::IdevicePair,
             &[
@@ -223,7 +275,11 @@ impl DeviceAdapter {
                 OsString::from("validate"),
             ],
         )?;
-        Ok(status == 0)
+        Ok(if status == 0 {
+            PairingStatus::Paired
+        } else {
+            PairingStatus::NotPaired
+        })
     }
 }
 
@@ -393,9 +449,9 @@ mod tests {
     fn identify_device_identifies_usb_device() {
         let runner = discovery_runner();
         let registry = UdidDeviceIdRegistry::new();
-        let device = DeviceAdapter::identify_device(&runner, &registry, UDID_A).unwrap();
+        let device = DeviceAdapter::identify_device_by_udid(&runner, &registry, UDID_A).unwrap();
         assert_eq!(device.state, DeviceState::Connected);
-        assert!(device.paired);
+        assert_eq!(device.pairing, PairingStatus::Paired);
         assert_eq!(
             device.product_type.as_ref().map(ProductType::as_str),
             Some("iPhone15,2")
@@ -421,10 +477,10 @@ mod tests {
     fn device_id_stable_across_reconnection() {
         let runner = discovery_runner();
         let registry = UdidDeviceIdRegistry::new();
-        let first = DeviceAdapter::identify_device(&runner, &registry, UDID_A).unwrap();
-        let second = DeviceAdapter::identify_device(&runner, &registry, UDID_A).unwrap();
+        let first = DeviceAdapter::identify_device_by_udid(&runner, &registry, UDID_A).unwrap();
+        let second = DeviceAdapter::identify_device_by_udid(&runner, &registry, UDID_A).unwrap();
         assert_eq!(first.id, second.id);
-        let other = DeviceAdapter::identify_device(&runner, &registry, UDID_B).unwrap();
+        let other = DeviceAdapter::identify_device_by_udid(&runner, &registry, UDID_B).unwrap();
         assert_ne!(first.id, other.id);
     }
 
@@ -478,7 +534,7 @@ mod tests {
     }
 
     #[test]
-    fn pairing_false_when_validate_fails() {
+    fn pairing_not_paired_when_validate_fails() {
         let runner = RunnerHandle(std::sync::Arc::new(
             FakeRunner::new()
                 .with_response(NativeTool::IdeviceId, 0, &format!("{UDID_A}\n"), "")
@@ -486,8 +542,8 @@ mod tests {
                 .with_response(NativeTool::IdevicePair, 1, "NOT ready to pair\n", ""),
         ));
         let registry = UdidDeviceIdRegistry::new();
-        let devices = DeviceAdapter::identify_device(&runner, &registry, UDID_A).unwrap();
-        assert!(!devices.paired);
+        let device = DeviceAdapter::identify_device_by_udid(&runner, &registry, UDID_A).unwrap();
+        assert_eq!(device.pairing, PairingStatus::NotPaired);
     }
 
     #[test]
@@ -504,14 +560,14 @@ mod tests {
                 .with_response(NativeTool::IdevicePair, 0, paired_response(), ""),
         ));
         let registry = UdidDeviceIdRegistry::new();
-        let devices = DeviceAdapter::identify_device(&runner, &registry, UDID_A).unwrap();
+        let device = DeviceAdapter::identify_device_by_udid(&runner, &registry, UDID_A).unwrap();
         assert_eq!(
-            devices.product_type.as_ref().map(ProductType::as_str),
+            device.product_type.as_ref().map(ProductType::as_str),
             Some("iPhone15,2")
         );
-        assert!(devices.product_version.is_none());
-        assert!(devices.build_version.is_none());
-        assert!(devices.state == DeviceState::Connected);
+        assert!(device.product_version.is_none());
+        assert!(device.build_version.is_none());
+        assert_eq!(device.state, DeviceState::Connected);
     }
 
     #[test]
@@ -527,7 +583,7 @@ mod tests {
                 ),
         ));
         let registry = UdidDeviceIdRegistry::new();
-        let err = DeviceAdapter::identify_device(&runner, &registry, UDID_A).unwrap_err();
+        let err = DeviceAdapter::identify_device_by_udid(&runner, &registry, UDID_A).unwrap_err();
         let message = err.to_string();
         assert!(
             !message.contains(UDID_A),
@@ -546,7 +602,7 @@ mod tests {
                 ),
         ));
         let registry = UdidDeviceIdRegistry::new();
-        let err = DeviceAdapter::identify_device(&runner, &registry, UDID_A).unwrap_err();
+        let err = DeviceAdapter::identify_device_by_udid(&runner, &registry, UDID_A).unwrap_err();
         assert!(matches!(err, PortError::Timeout(_)));
     }
 
@@ -559,18 +615,18 @@ mod tests {
                 .with_response(NativeTool::IdevicePair, 0, paired_response(), ""),
         ));
         let registry = UdidDeviceIdRegistry::new();
-        assert!(DeviceAdapter::identify_device(&runner, &registry, UDID_A).is_err());
+        assert!(DeviceAdapter::identify_device_by_udid(&runner, &registry, UDID_A).is_err());
     }
 
     #[test]
-    fn discover_without_registered_tools_returns_diagnostic() {
-        // Unit struct adapter with the default runner (empty registry):
-        // the diagnostic names the missing tool, never a UDID.
-        let adapter = DeviceAdapter::new();
-        let err = adapter.discover_devices().unwrap_err();
-        assert!(matches!(err, PortError::NativeTool(_)));
-        let message = err.to_string();
-        assert!(!message.contains("UDID") && !message.contains("udid"));
+    fn adapter_uses_injected_runner() {
+        // The adapter must use the runner injected at construction, not
+        // create its own. Verify by counting calls to the injected fake.
+        let runner = discovery_runner();
+        let adapter = DeviceAdapter::new(Box::new(runner.clone()));
+        let _ = adapter.discover_devices();
+        let calls = runner.calls_for(NativeTool::IdeviceId);
+        assert!(!calls.is_empty(), "adapter must call the injected runner");
     }
 
     #[test]
@@ -641,5 +697,17 @@ mod tests {
             "1234".to_string()
         )]));
         assert!(!is_apple_usb_device(&[]));
+    }
+
+    #[test]
+    fn registry_removes_udid_on_disconnect() {
+        let registry = UdidDeviceIdRegistry::new();
+        let id_a = registry.device_id_for(UDID_A);
+        assert_eq!(registry.len(), 1);
+        registry.remove(UDID_A);
+        assert_eq!(registry.len(), 0);
+        // A new lookup after removal assigns a fresh DeviceId.
+        let id_a2 = registry.device_id_for(UDID_A);
+        assert_ne!(id_a, id_a2);
     }
 }
