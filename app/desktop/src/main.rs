@@ -3,6 +3,8 @@
 //! Composition root: wires adapters into use cases and presents them
 //! through GPUI. No safety logic lives here exclusively.
 
+use std::sync::Arc;
+
 #[cfg(feature = "udev-backend")]
 use iphone_adapters::usb_monitor::UsbMonitor;
 use iphone_adapters::{
@@ -28,7 +30,23 @@ fn main() {
     // it receives the same runner instance so discovery and identification
     // share the trusted registry and execution configuration.
     let discovery = DeviceAdapter::new(Box::new(runner.clone()));
+
+    // Clone runner before it is moved into `info`, so the backup adapter
+    // can be constructed in each cfg block.
+    let runner_for_backup = runner.clone();
+
     let info = DeviceAdapter::new(Box::new(runner));
+
+    // Backup adapter with injected runner, filesystem, and clock.
+    // Created inside each cfg block so each coordinator gets its own
+    // BackupAdapter (Arc<BackupAdapter> is not BackupPort).
+    let make_backup = || {
+        BackupAdapter::new(
+            Arc::new(runner_for_backup.clone()),
+            Arc::new(FilesystemAdapter),
+            Arc::new(SystemClock),
+        )
+    };
 
     #[cfg(feature = "udev-backend")]
     {
@@ -37,7 +55,7 @@ fn main() {
             discovery,
             info,
             PairingAdapter,
-            BackupAdapter,
+            make_backup(),
             BackupInspectionAdapter,
             BackupCatalogAdapter,
             FirmwareCatalogAdapter,
@@ -66,7 +84,7 @@ fn main() {
             discovery,
             info,
             PairingAdapter,
-            BackupAdapter,
+            make_backup(),
             BackupInspectionAdapter,
             BackupCatalogAdapter,
             FirmwareCatalogAdapter,
