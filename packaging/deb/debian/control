@@ -1,0 +1,24 @@
+Source: idvc-man
+Section: utils
+Priority: optional
+Maintainer: AndyTechnologies/idvc-man <https://github.com/AndyTechnologies/idvc-man/issues>
+Build-Depends: debhelper (>= 9), dpkg-dev (>= 1.17)
+Standards-Version: 4.6.2
+
+Package: idvc-man
+Architecture: amd64
+Depends: ${shlibs:Depends}, usbmuxd, libimobiledevice6, libudev1, libfontconfig1, libfreetype6, libxkbcommon0
+Description: iPhone manager for Linux (experimental packaging spike)
+ idvc-man is a native Linux desktop application for managing iPhones,
+ with data safety and reliability as top priorities. This package is an
+ experimental ODD-01.5 packaging spike artifact. Device detection and
+ identification via udev/libimobiledevice are planned for ODD-03; backups,
+ IPSW firmware catalog browsing, verified download, and non-erasing iOS
+ updates are not implemented in this release and must not be advertised
+ as available.
+ .
+ This is not a v1.0.0 release and must not be published as a public
+ release until the project license is determined and redistribution is
+ legally verified. No established package maintainer contact exists yet;
+ see https://github.com/AndyTechnologies/idvc-man/issues for contact.
+Homepage: https://github.com/AndyTechnologies/idvc-man

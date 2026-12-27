@@ -1,0 +1,5 @@
+idvc-man (0.1.0) stable; urgency=medium
+
+  * Initial packaging release
+
+ -- AndyTechnologies <https://github.com/AndyTechnologies/idvc-man/issues>  $(date -R)

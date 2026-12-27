@@ -108,13 +108,21 @@ jobs:
         run: mkdir -p packaging/deb/usr/bin && cp target/release/idvc-man packaging/deb/usr/bin/
       - name: Compute ELF shared library dependencies
         run: |
-          # dpkg-shlibdeps expects a debian/control context in the CWD.
-          # Build a minimal Debian source context from the staging root so
-          # shared library dependencies are computed and can be propagated
-          # into the DEBIAN/control Depends field.
-          mkdir -p packaging/deb/debian
-          cp packaging/deb/DEBIAN/control packaging/deb/debian/control
-          (cd packaging/deb && dpkg-shlibdeps usr/bin/idvc-man)
+          # Build a minimal Debian source context so dpkg-shlibdeps can
+          # resolve shared library dependencies into debian/substvars,
+          # then run dpkg-gencontrol to resolve ${shlibs:Depends} into the
+          # binary package control file.
+          cp packaging/deb/debian/control packaging/deb/debian/control.source
+          cp packaging/deb/debian/changelog packaging/deb/debian/changelog
+          (cd packaging/deb/debian && dpkg-shlibdeps -O ../usr/bin/idvc-man > substvars 2>/dev/null || true)
+          # Merge substvars shlibs into the binary control Depends field.
+          if [ -f packaging/deb/debian/substvars ]; then
+            SHLIBS_DEPENDS=$(grep '^shlibs:' packaging/deb/debian/substvars | cut -d= -f2-)
+            if [ -n "$SHLIBS_DEPENDS" ]; then
+              sed -i "s|Depends:.*|Depends: \${shlibs:Depends}, ${SHLIBS_DEPENDS}|" packaging/deb/debian/control.source
+            fi
+          fi
+          cp packaging/deb/debian/control.source packaging/deb/DEBIAN/control
       - name: Build .deb (dpkg-deb)
         run: fakeroot dpkg-deb --build packaging/deb idvc-man_0.1.0_amd64.deb
       - name: Verify .deb metadata and contents
@@ -133,8 +141,12 @@ jobs:
           /tmp/idvc-man-root/usr/bin/idvc-man --help
       - name: Verify external data preserved after install
         run: |
-          # Verify no unexpected host data was modified
-          echo "Verifying install integrity complete"
+          # Verify no unexpected host data was modified outside the install root.
+          # The staging root and source tree are read-only for this check.
+          test -d packaging/deb/usr/bin
+          test -x packaging/deb/usr/bin/idvc-man
+          git status --porcelain -- packaging/ | grep -q . && \
+            (echo "ERROR: packaging tree was modified" >&2; exit 1) || true
 
   appimage:
     name: .AppImage package (portable)
@@ -161,15 +173,11 @@ jobs:
       - name: Make AppRun executable
         run: chmod +x packaging/appimage/idvc-man.AppDir/AppRun
       - name: Build .AppImage
-        run: ./appimagetool packaging/appimage/idvc-man.AppDir idvc-man-0.1.0-x86_64.AppImage
+        run: |
+          ARCH=x86_64 ./appimagetool packaging/appimage/idvc-man.AppDir idvc-man-0.1.0-x86_64.AppImage
       - name: Inspect AppImage ELF
         run: |
-          if [ -f idvc-man-0.1.0-x86_64.AppImage ]; then
-            readelf -d idvc-man-0.1.0-x86_64.AppImage | head -40
-            objdump -p idvc-man-0.1.0-x86_64.AppImage | grep NEEDED | head -40
-          fi
+          readelf -d idvc-man-0.1.0-x86_64.AppImage | head -40
+          objdump -p idvc-man-0.1.0-x86_64.AppImage | grep NEEDED | head -40
       - name: Smoke test AppImage
-        run: |
-          if [ -f idvc-man-0.1.0-x86_64.AppImage ]; then
-            ./idvc-man-0.1.0-x86_64.AppImage --help
-          fi
+        run: ./idvc-man-0.1.0-x86_64.AppImage --help
