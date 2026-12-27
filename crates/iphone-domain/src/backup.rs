@@ -1,4 +1,8 @@
 //! Backup domain model.
+//!
+//! Domain model for backup creation, inspection, inventory, import and
+//! restore (ODD-04). Raw UDIDs/serials are never stored here; devices are
+//! referenced by client-side `DeviceId` only.
 
 use serde::{Deserialize, Serialize};
 use time::OffsetDateTime;
@@ -6,7 +10,8 @@ use uuid::Uuid;
 
 use crate::device::ProductType;
 
-#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+/// Unique identifier for a backup record.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct BackupId(pub Uuid);
 
 #[allow(clippy::new_without_default)]
@@ -16,47 +21,213 @@ impl BackupId {
     }
 }
 
-/// Kind of backup: one created by this app, or one imported from outside.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+/// Origin kind of a backup record.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum BackupKind {
+    /// Created by this application through a verified creation flow.
     Own,
+    /// Imported from an external source (Finder, iTunes, libimobiledevice).
     External,
 }
 
-/// Verification state of a backup.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+/// Verification state of a backup record.
+///
+/// `Complete` is intentionally NOT a terminal "restorable" state by itself:
+/// a backup is restorable only when it has passed all structural and
+/// integrity gates (`is_restorable()`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum BackupState {
-    /// Staging: being created, not yet published.
+    /// Staging: being created atomically in a `.partial` directory; not yet
+    /// published and never restorable.
     Partial,
-    /// Integrity verified against recorded hashes and structure.
-    Complete,
+    /// Integrity verified locally (structure + hashes + manifest). May still
+    /// be incompatible with a given target device.
+    Verified,
     /// Hash mismatch or structural corruption detected.
     Corrupt,
-    /// Model/iOS version incompatible with any target device.
+    /// Model/iOS version incompatible with any known target device.
     Incompatible,
-    /// Backup is encrypted; password handling is out of v1 scope.
-    Encrypted,
     /// State could not be determined.
     Unknown,
 }
 
+/// Local integrity information recorded at verification time.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct IntegrityManifest {
+    /// Total size in bytes of the backup payload.
+    pub total_size_bytes: u64,
+    /// Number of files included in the manifest.
+    pub file_count: u64,
+    /// SHA-256 of the manifest itself (self-reference for tamper detection).
+    pub manifest_hash: String,
+    /// Timestamp when the integrity was verified.
+    pub verified_at: OffsetDateTime,
+}
+
+/// A backup record. All fields are read-only for consumers; raw UDIDs and
+/// serials are never stored.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Backup {
     pub id: BackupId,
     pub kind: BackupKind,
     pub state: BackupState,
+    /// ProductType of the source device (if known).
     pub source_product_type: Option<ProductType>,
+    /// iOS version of the source device (if known).
     pub source_version: Option<String>,
+    /// Creation timestamp.
     pub created_at: OffsetDateTime,
+    /// Whether the backup is encrypted (password handling out of v1 scope).
     pub encrypted: bool,
-    /// Path to the on-disk backup directory (read-only for consumers).
+    /// Path to the on-disk backup directory (read-only, owned by this app).
     pub path: std::path::PathBuf,
-    /// Local file hashes recorded at verification time.
-    pub integrity_manifest: Option<serde_json::Value>,
+    /// Local integrity manifest recorded at verification time.
+    pub integrity_manifest: Option<IntegrityManifest>,
+    /// ProductType this backup is compatible with for restore, if known.
+    pub compatible_with: Option<ProductType>,
 }
 
 impl Backup {
+    /// Creates a new staging (`Partial`) backup record.
+    pub fn staging(
+        kind: BackupKind,
+        source_product_type: Option<ProductType>,
+        source_version: Option<String>,
+        encrypted: bool,
+        path: std::path::PathBuf,
+    ) -> Self {
+        Self {
+            id: BackupId::new(),
+            kind,
+            state: BackupState::Partial,
+            source_product_type,
+            source_version,
+            created_at: OffsetDateTime::now_utc(),
+            encrypted,
+            path,
+            integrity_manifest: None,
+            compatible_with: None,
+        }
+    }
+
+    /// True only when the backup has passed all local integrity gates and
+    /// is compatible with a target device. `Complete` alone is not enough.
+    /// Encrypted backups are not restorable in v1 because the password
+    /// cannot be handled securely.
     pub fn is_restorable(&self) -> bool {
-        matches!(self.state, BackupState::Complete)
+        !self.encrypted
+            && matches!(self.state, BackupState::Verified)
+            && self.integrity_manifest.is_some()
+            && self.compatible_with.is_some()
+    }
+
+    /// True when the backup is encrypted and thus requires a password that
+    /// v1 cannot handle securely.
+    pub fn is_encrypted(&self) -> bool {
+        self.encrypted
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn backup_staging_is_partial_and_not_restorable() {
+        let backup = Backup::staging(
+            BackupKind::Own,
+            Some(ProductType::new("iPhone15,2".into()).unwrap()),
+            Some("17.0".into()),
+            false,
+            std::path::PathBuf::from("/tmp/partial"),
+        );
+        assert_eq!(backup.state, BackupState::Partial);
+        assert!(!backup.is_restorable());
+        assert!(backup.integrity_manifest.is_none());
+        assert!(backup.compatible_with.is_none());
+    }
+
+    #[test]
+    fn backup_complete_without_manifest_is_not_restorable() {
+        let mut backup = Backup::staging(
+            BackupKind::Own,
+            None,
+            None,
+            false,
+            std::path::PathBuf::from("/tmp/x"),
+        );
+        backup.state = BackupState::Verified;
+        // No integrity manifest and no compatible_with: not restorable yet.
+        assert!(!backup.is_restorable());
+    }
+
+    #[test]
+    fn backup_verified_with_manifest_and_compatible_is_restorable() {
+        let pt = ProductType::new("iPhone15,2".into()).unwrap();
+        let mut backup = Backup::staging(
+            BackupKind::Own,
+            Some(pt.clone()),
+            Some("17.0".into()),
+            false,
+            std::path::PathBuf::from("/tmp/x"),
+        );
+        backup.state = BackupState::Verified;
+        backup.integrity_manifest = Some(IntegrityManifest {
+            total_size_bytes: 1024,
+            file_count: 5,
+            manifest_hash: "abc".into(),
+            verified_at: OffsetDateTime::now_utc(),
+        });
+        backup.compatible_with = Some(pt);
+        assert!(backup.is_restorable());
+    }
+
+    #[test]
+    fn backup_corrupt_is_not_restorable() {
+        let mut backup = Backup::staging(
+            BackupKind::Own,
+            None,
+            None,
+            false,
+            std::path::PathBuf::from("/tmp/x"),
+        );
+        backup.state = BackupState::Corrupt;
+        assert!(!backup.is_restorable());
+    }
+
+    #[test]
+    fn backup_incompatible_is_not_restorable() {
+        let mut backup = Backup::staging(
+            BackupKind::Own,
+            None,
+            None,
+            false,
+            std::path::PathBuf::from("/tmp/x"),
+        );
+        backup.state = BackupState::Incompatible;
+        assert!(!backup.is_restorable());
+    }
+
+    #[test]
+    fn encrypted_backup_is_not_restorable_in_v1() {
+        let mut backup = Backup::staging(
+            BackupKind::Own,
+            Some(ProductType::new("iPhone15,2".into()).unwrap()),
+            Some("17.0".into()),
+            true, // encrypted
+            std::path::PathBuf::from("/tmp/x"),
+        );
+        backup.state = BackupState::Verified;
+        backup.integrity_manifest = Some(IntegrityManifest {
+            total_size_bytes: 100,
+            file_count: 1,
+            manifest_hash: "x".into(),
+            verified_at: OffsetDateTime::now_utc(),
+        });
+        backup.compatible_with = Some(ProductType::new("iPhone15,2".into()).unwrap());
+        // Even with all gates, encrypted backups are not restorable in v1
+        // because the password cannot be handled securely.
+        assert!(backup.is_encrypted());
+        assert!(!backup.is_restorable());
     }
 }
