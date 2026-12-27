@@ -439,7 +439,9 @@ where
 mod tests {
     use super::*;
     use iphone_domain::consent::ConsentScope;
-    use iphone_domain::{DeviceState, FirmwareBuild, OperationKind, OperationRisk, ProductType};
+    use iphone_domain::{
+        DeviceState, FirmwareBuild, OperationKind, OperationRisk, PairingStatus, ProductType,
+    };
     use std::ffi::OsString;
     use time::Duration;
     use uuid::Uuid;
@@ -460,7 +462,7 @@ mod tests {
         fn request_pairing(&self, _device_id: &DeviceId) -> Result<(), PortError> {
             Err(PortError::NotImplemented("pairing".into()))
         }
-        fn pairing_status(&self, _device_id: &DeviceId) -> Result<bool, PortError> {
+        fn pairing_status(&self, _device_id: &DeviceId) -> Result<PairingStatus, PortError> {
             Err(PortError::NotImplemented("pairing status".into()))
         }
     }
@@ -861,7 +863,7 @@ mod tests {
             Some("17.0".into()),
             Some(FirmwareBuild("21A350".into())),
             DeviceState::Connected,
-            true,
+            PairingStatus::Paired,
         );
         let discovery = FakeDiscovery {
             devices: std::sync::Mutex::new(vec![device.clone()]),
@@ -927,7 +929,7 @@ mod tests {
             Some("17.0".into()),
             Some(FirmwareBuild("21A350".into())),
             DeviceState::Connected,
-            true,
+            PairingStatus::Paired,
         );
         let info = FakeInfo {
             device: std::sync::Mutex::new(Some(device.clone())),
@@ -993,7 +995,7 @@ mod tests {
             Some("17.0".into()),
             Some(FirmwareBuild("21A350".into())),
             DeviceState::Connected,
-            true,
+            PairingStatus::Paired,
         );
         let info = FakeInfo {
             device: std::sync::Mutex::new(Some(device.clone())),

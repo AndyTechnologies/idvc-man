@@ -26,7 +26,7 @@ pub mod operation;
 
 pub use backup::{Backup, BackupId, BackupKind, BackupState};
 pub use consent::{ApprovalToken, ConsentGrant, ConsentScope};
-pub use device::{Device, DeviceId, DeviceState, ProductType};
+pub use device::{Device, DeviceId, DeviceState, PairingStatus, ProductType};
 pub use error::DomainError;
 pub use firmware::{Firmware, FirmwareBuild, FirmwareId, SignedState};
 pub use operation::{

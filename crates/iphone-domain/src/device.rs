@@ -1,6 +1,6 @@
 //! Device domain model.
 
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize, de};
 use time::OffsetDateTime;
 use uuid::Uuid;
 
@@ -27,7 +27,7 @@ impl DeviceId {
 /// commas, or hyphens (e.g. `iPhone15,2`, `iPad13,8`). This is intentionally
 /// permissive enough to accept future Apple product identifiers while
 /// rejecting empty or clearly malformed values.
-#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize)]
 pub struct ProductType(String);
 
 impl ProductType {
@@ -60,17 +60,38 @@ impl ProductType {
     }
 }
 
-/// Observed device connection/pairing state.
+/// Validated deserialization: a `ProductType` loaded from serialized data
+/// must pass the same validation as one constructed via `ProductType::new()`.
+impl<'de> Deserialize<'de> for ProductType {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        let s = String::deserialize(deserializer)?;
+        ProductType::new(s).map_err(de::Error::custom)
+    }
+}
+
+/// Pairing/trust status of a device with this host.
 ///
-/// `DeviceState` expresses the bus/connection state only. Pairing is an
-/// orthogonal concern tracked by `Device::paired`, because a device can be
-/// `Connected` and paired at the same time, which a single enum variant
-/// cannot express.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+/// Distinguishes a confirmed trusted device from one that is known not to
+/// be trusted, and from one whose status could not be determined (tool
+// error, transport failure, or device in a mode where pairing cannot be
+// checked). Failures of `idevicepair validate` are therefore not collapsed
+/// into `NotPaired`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum PairingStatus {
+    Paired,
+    NotPaired,
+    Unknown,
+}
+
+/// Observed device connection/bus state only. Pairing is an orthogonal
+/// concern tracked by `Device::pairing`.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum DeviceState {
     Disconnected,
     Connected,
-    Paired,
     Locked,
     Recovery,
     Dfu,
@@ -81,8 +102,8 @@ pub enum DeviceState {
 ///
 /// `product_type`, `product_version` and `build_version` are `Option`: a
 /// device in Recovery or DFU mode, or not yet identified, may not report
-/// them. `paired` is orthogonal to `state`: a `Connected` device may or may
-/// not be trusted. Raw UDIDs/serials are never stored here.
+/// them. `pairing` is orthogonal to `state`. Raw UDIDs/serials are never
+/// stored here.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Device {
     pub id: DeviceId,
@@ -90,9 +111,9 @@ pub struct Device {
     pub product_version: Option<String>,
     pub build_version: Option<FirmwareBuild>,
     pub state: DeviceState,
-    /// True when the device is trusted/paired with this host. Orthogonal to
-    /// `state`: a `Connected` device can be paired or not.
-    pub paired: bool,
+    /// Pairing/trust status with this host. Orthogonal to `state`: a
+    /// `Connected` device may be paired, not paired, or unknown.
+    pub pairing: PairingStatus,
     /// Last successful reconciliation timestamp. Never log UDID/serial here.
     pub last_seen: Option<OffsetDateTime>,
 }
@@ -103,7 +124,7 @@ impl Device {
         product_version: Option<String>,
         build_version: Option<FirmwareBuild>,
         state: DeviceState,
-        paired: bool,
+        pairing: PairingStatus,
     ) -> Self {
         Self {
             id: DeviceId::new(),
@@ -111,20 +132,26 @@ impl Device {
             product_version,
             build_version,
             state,
-            paired,
+            pairing,
             last_seen: None,
         }
     }
 
-    /// True when the device can accept user operations (connected or paired,
-    /// regardless of whether product information is available).
+    /// True when the device can accept user operations (connected, regardless
+    /// of pairing status). Locked, Recovery, DFU, Disconnected and Unknown
+    /// are not usable.
     pub fn is_usable(&self) -> bool {
-        matches!(self.state, DeviceState::Connected | DeviceState::Paired)
+        matches!(self.state, DeviceState::Connected)
     }
 
     /// True when the device is trusted (paired) with this host.
     pub fn is_paired(&self) -> bool {
-        self.paired
+        self.pairing == PairingStatus::Paired
+    }
+
+    /// True when the pairing status could not be determined.
+    pub fn pairing_unknown(&self) -> bool {
+        self.pairing == PairingStatus::Unknown
     }
 }
 
@@ -162,15 +189,36 @@ mod tests {
     }
 
     #[test]
+    fn product_type_cannot_be_constructed_via_serde_when_invalid() {
+        let invalid = r#""!!invalid!!""#;
+        let pt: Result<ProductType, _> = serde_json::from_str(invalid);
+        assert!(pt.is_err(), "invalid ProductType must not deserialize");
+    }
+
+    #[test]
+    fn product_type_deserializes_valid_via_serde() {
+        let valid = r#""iPhone15,2""#;
+        let pt: ProductType = serde_json::from_str(valid).expect("valid ProductType");
+        assert_eq!(pt.as_str(), "iPhone15,2");
+    }
+
+    #[test]
     fn device_unknown_state_without_product_info_is_representable() {
         // Recovery/DFU/unidentified devices report no product information.
-        let device = Device::new(None, None, None, DeviceState::Unknown, false);
+        let device = Device::new(
+            None,
+            None,
+            None,
+            DeviceState::Unknown,
+            PairingStatus::Unknown,
+        );
         assert_eq!(device.state, DeviceState::Unknown);
         assert!(device.product_type.is_none());
         assert!(device.product_version.is_none());
         assert!(device.build_version.is_none());
-        assert!(!device.paired);
+        assert_eq!(device.pairing, PairingStatus::Unknown);
         assert!(!device.is_usable());
+        assert!(device.pairing_unknown());
     }
 
     #[test]
@@ -181,10 +229,10 @@ mod tests {
             Some("17.0".into()),
             Some(FirmwareBuild("21A350".into())),
             DeviceState::Connected,
-            true,
+            PairingStatus::Paired,
         );
         assert!(matches!(device.state, DeviceState::Connected));
-        assert!(device.paired);
+        assert!(device.is_paired());
         assert_eq!(
             device.product_type.as_ref().map(ProductType::as_str),
             Some("iPhone15,2")
@@ -203,21 +251,21 @@ mod tests {
             Some("18.0".into()),
             Some(build.clone()),
             DeviceState::Connected,
-            false,
+            PairingStatus::NotPaired,
         );
         let paired = Device::new(
             Some(pt.clone()),
             Some("18.0".into()),
             Some(build.clone()),
-            DeviceState::Paired,
-            true,
+            DeviceState::Connected,
+            PairingStatus::Paired,
         );
         let disconnected = Device::new(
             Some(pt),
             Some("18.0".into()),
             Some(build),
             DeviceState::Disconnected,
-            false,
+            PairingStatus::NotPaired,
         );
         assert!(connected.is_usable());
         assert!(paired.is_usable());
@@ -233,16 +281,45 @@ mod tests {
             &DeviceState::Dfu,
             &DeviceState::Unknown,
         ] {
-            let device = Device::new(None, None, None, (*state).clone(), false);
+            let device = Device::new(None, None, None, (*state).clone(), PairingStatus::Unknown);
             assert!(!device.is_usable(), "{state:?} must not be usable");
         }
     }
 
     #[test]
-    fn pairing_flag_is_orthogonal_to_state() {
-        let disconnected_but_paired =
-            Device::new(None, None, None, DeviceState::Disconnected, true);
+    fn pairing_status_is_orthogonal_to_state() {
+        let disconnected_but_paired = Device::new(
+            None,
+            None,
+            None,
+            DeviceState::Disconnected,
+            PairingStatus::Paired,
+        );
         assert!(!disconnected_but_paired.is_usable());
         assert!(disconnected_but_paired.is_paired());
+
+        let connected_but_not_paired = Device::new(
+            None,
+            None,
+            None,
+            DeviceState::Connected,
+            PairingStatus::NotPaired,
+        );
+        assert!(connected_but_not_paired.is_usable());
+        assert!(!connected_but_not_paired.is_paired());
+    }
+
+    #[test]
+    fn pairing_unknown_is_not_paired() {
+        let device = Device::new(
+            None,
+            None,
+            None,
+            DeviceState::Connected,
+            PairingStatus::Unknown,
+        );
+        assert!(device.is_usable());
+        assert!(!device.is_paired());
+        assert!(device.pairing_unknown());
     }
 }

@@ -3,7 +3,7 @@
 //! Ports expose typed results, progress, and classified failures — never
 //! raw `std::process::Output` or strings parsed inside the domain.
 
-use iphone_domain::{Device, OperationId};
+use iphone_domain::{Device, OperationId, PairingStatus};
 use thiserror::Error;
 
 #[derive(Error, Debug, Clone, PartialEq, Eq)]
@@ -37,7 +37,14 @@ pub trait DeviceInfoPort {
 
 pub trait PairingPort {
     fn request_pairing(&self, device_id: &iphone_domain::DeviceId) -> Result<(), PortError>;
-    fn pairing_status(&self, device_id: &iphone_domain::DeviceId) -> Result<bool, PortError>;
+    /// Read-only pairing validation via `idevicepair validate` (or
+    /// equivalent). Distinguishes `Paired` from `NotPaired`; tool or
+    /// transport failures yield `Unknown` rather than collapsing every
+    /// error into `NotPaired`.
+    fn pairing_status(
+        &self,
+        device_id: &iphone_domain::DeviceId,
+    ) -> Result<PairingStatus, PortError>;
 }
 
 pub trait BackupPort {
