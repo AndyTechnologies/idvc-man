@@ -118,3 +118,27 @@
   - `crates/iphone-application/src/coordinator.rs`: read-only
     `discover_devices()` and `identify_device()`; `WatchForDevices` and
     `IdentifyDevice` use cases wired.
+- ODD-04 (issue #14): backup management:
+  - `crates/iphone-domain/src/backup.rs`: `Backup` model with `BackupKind`
+    (Own/External), `BackupState` (Partial/Verified/Corrupt/Incompatible/
+    Unknown), `IntegrityManifest`, `compatible_with`; `ProductType`,
+    `product_version`, `build_version` are `Option`; `is_restorable()`
+    requires Verified state + manifest + compatible product type, and
+    returns false for encrypted backups in v1. `ProductType` deserialization
+    is validated (cannot bypass `new()` via serde).
+  - `crates/iphone-adapters/src/backup_adapter.rs`: `create_backup()` runs
+    `idevicebackup2` into a `.partial` staging dir via injected
+    `ProcessRunnerPort` with timeout, writes an integrity manifest, and
+    publishes atomically; `discover_devices()`/`identify_device()` implement
+    `DeviceDiscoveryPort`/`DeviceInfoPort`; `inspect_backup()` is read-only
+    and never exposes UDID; `BackupCatalogPort::list_backups()` and
+    `BackupInspectionPort::inspect_backup()` defined.
+  - `crates/iphone-application/src/coordinator.rs`: `restore_backup()`
+    enforces consent + destructive approval + exclusive `DeviceId` lock
+    (RAII) + journal; verifies backup is restorable and compatible with
+    target device before delegating to `BackupPort::restore_backup`.
+  - `crates/iphone-adapters/src/process_runner.rs`: `run_tool_with_timeout()`
+    enforces a real deadline, kills hung tools, caps captured output, never
+    leaks paths/args in errors.
+  - `app/desktop/src/main.rs`: composition root wires `BackupAdapter` with
+    injected runner/filesystem/clock.
