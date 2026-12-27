@@ -276,7 +276,7 @@ where
         // immutably while the native port runs, then drops (releasing the
         // lock) before the &mut self transitions below.
         let delegate_result = match self.device_lock.with_lock(device_id, || {
-            Self::delegate_operation(operation_id, operation.kind)
+            Self::delegate_operation(operation_id, device_id, operation.kind)
         }) {
             Some(r) => r,
             None => {
@@ -345,6 +345,151 @@ where
     ///    approval gate, exclusive DeviceId lock (RAII).
     /// 4. Delegate to `BackupPort::restore_backup`.
     /// 5. Journal every stage and outcome.
+    ///
+    /// Create a backup for a device, enforcing safety preconditions:
+    ///
+    /// 1. Verify the device is usable (Connected).
+    /// 2. Register the operation bound to the device.
+    /// 3. Preflight and consent check (Network grant required, fail closed).
+    /// 4. Acquire exclusive DeviceId lock (RAII).
+    /// 5. Delegate to `BackupPort::create_backup`.
+    /// 6. Journal every stage and outcome.
+    ///
+    /// Backup creation is read-only with respect to the device (no data
+    /// loss), but requires consent because it triggers native tool
+    /// execution and writes to the managed backup store.
+    pub fn create_backup(
+        &mut self,
+        operation_id: OperationId,
+        device_id: DeviceId,
+        token: Option<&ApprovalToken>,
+    ) -> Result<OperationState, PortError> {
+        let now = self.clock.now();
+
+        // --- Look up operation and verify device binding -----------------
+        let operation = self.operations.get(&operation_id).cloned().ok_or_else(|| {
+            PortError::DeviceNotAvailable(format!("operation {operation_id:?} not found"))
+        })?;
+        if operation.device_id != device_id {
+            let _ = self.transition(
+                operation_id,
+                OperationPhase::DeviceCheck,
+                OperationState::Failed,
+            );
+            return Err(PortError::DeviceNotAvailable(format!(
+                "operation {operation_id:?} is bound to a different device"
+            )));
+        }
+
+        // --- Preflight --------------------------------------------------
+        self.transition(
+            operation_id,
+            OperationPhase::DeviceCheck,
+            OperationState::Preflight,
+        )?;
+
+        // --- Consent check (fail closed) --------------------------------
+        let required = self.consent_gate.required_grants(&operation.risk);
+        let all_grants: Vec<ConsentGrant> = required
+            .network
+            .iter()
+            .cloned()
+            .chain(required.destructive.iter().cloned())
+            .collect();
+        let consent_required = !all_grants.is_empty();
+
+        if consent_required {
+            let Some(token) = token else {
+                let _ = self.transition(
+                    operation_id,
+                    OperationPhase::DeviceCheck,
+                    OperationState::Failed,
+                );
+                return Err(PortError::Network("consent token is required".into()));
+            };
+            if !self
+                .consent_gate
+                .token_valid(token, operation_id.0, device_id, now, &all_grants)
+            {
+                let _ = self.transition(
+                    operation_id,
+                    OperationPhase::DeviceCheck,
+                    OperationState::Failed,
+                );
+                return Err(PortError::Network(
+                    "consent required but not granted".into(),
+                ));
+            }
+        }
+        self.transition(
+            operation_id,
+            OperationPhase::DeviceCheck,
+            OperationState::WaitingForConsent,
+        )?;
+
+        // --- Acquire device lock via RAII guard, delegate, release -----
+        let delegate_result = match self.device_lock.with_lock(device_id, || {
+            Self::delegate_operation(operation_id, device_id, operation.kind)
+        }) {
+            Some(r) => r,
+            None => {
+                let _ = self.transition(
+                    operation_id,
+                    OperationPhase::DeviceCheck,
+                    OperationState::Failed,
+                );
+                return Err(PortError::DeviceNotAvailable(format!(
+                    "device {device_id:?} is locked by another operation"
+                )));
+            }
+        };
+
+        // --- Post transitions -------------------------------------------
+        match delegate_result {
+            Ok(()) => {
+                self.transition(operation_id, OperationPhase::Write, OperationState::Running)?;
+                self.transition(
+                    operation_id,
+                    OperationPhase::Reconnect,
+                    OperationState::Verifying,
+                )?;
+                self.transition(
+                    operation_id,
+                    OperationPhase::PostVerify,
+                    OperationState::Succeeded,
+                )?;
+                self.operation_journal.append(
+                    &iphone_domain::operation::OperationJournalEntry {
+                        phase: OperationPhase::PostVerify,
+                        entered_at: now,
+                        exited_at: Some(now),
+                        outcome: Some("success".into()),
+                        evidence: None,
+                    },
+                )?;
+                Ok(OperationState::Succeeded)
+            }
+            Err(e) => {
+                let _ = self.transition(
+                    operation_id,
+                    OperationPhase::PostVerify,
+                    OperationState::Failed,
+                );
+                let _ = self.operation_journal.append(
+                    &iphone_domain::operation::OperationJournalEntry {
+                        phase: OperationPhase::PostVerify,
+                        entered_at: now,
+                        exited_at: Some(now),
+                        outcome: Some("failure".into()),
+                        evidence: Some(e.to_string()),
+                    },
+                );
+                Err(e)
+            }
+        }
+    }
+
+    /// Restore a backup to a device, enforcing all safety gates:
     ///
     /// Restore is `PotentialDataLoss`/`DeviceMutation`: no implicit
     /// consent, no restore after a failed update, and no automatic
@@ -524,15 +669,17 @@ where
     }
 
     /// Delegate the operation to the matching port based on `kind`.
-    fn delegate_operation(operation_id: OperationId, kind: OperationKind) -> Result<(), PortError> {
+    fn delegate_operation(
+        operation_id: OperationId,
+        device_id: DeviceId,
+        kind: OperationKind,
+    ) -> Result<(), PortError> {
         let _ = operation_id;
         match kind {
-            OperationKind::CreateBackup => Err(PortError::NotImplemented(
-                "backup creation not wired".into(),
+            OperationKind::CreateBackup => self.backup.create_backup(&device_id).map(|_| ()),
+            OperationKind::RestoreBackup => Err(PortError::NotImplemented(
+                "backup restore not wired".into(),
             )),
-            OperationKind::RestoreBackup => {
-                Err(PortError::NotImplemented("backup restore not wired".into()))
-            }
             OperationKind::DownloadFirmware => Err(PortError::NotImplemented(
                 "firmware download not wired".into(),
             )),

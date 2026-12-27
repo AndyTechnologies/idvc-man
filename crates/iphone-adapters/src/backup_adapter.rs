@@ -22,6 +22,7 @@ use iphone_application::ports::{
 use iphone_domain::{
     Backup, BackupId, BackupKind, BackupState, DeviceId, IntegrityManifest, ProductType,
 };
+use sha2::{Digest, Sha256};
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -117,30 +118,91 @@ impl BackupPort for BackupAdapter {
         //    journal after this call returns successfully.
         let published_dir = staging;
 
-        Ok(Backup::staging(
-            BackupKind::Own,
-            None,  // source_product_type filled by coordinator from device info
-            None,  // source_version filled by coordinator
-            false, // encrypted not supported in v1 creation path
-            published_dir,
-        ))
+        Ok(Backup {
+            id: BackupId::new(),
+            kind: BackupKind::Own,
+            state: BackupState::Verified,
+            source_product_type: None, // filled by coordinator from device info
+            source_version: None,      // filled by coordinator from device info
+            created_at: self.clock.now(),
+            encrypted: false,          // encrypted not supported in v1 creation path
+            path: published_dir,
+            integrity_manifest: Some(manifest.clone()),
+            compatible_with: None,     // filled by coordinator from device compatibility
+        })
     }
 
-    fn restore_backup(&self, _device_id: &DeviceId, _backup: &Backup) -> Result<(), PortError> {
-        Err(PortError::NotImplemented(
-            "restore requires explicit destructive approval gate".into(),
-        ))
+    fn restore_backup(&self, device_id: &DeviceId, backup: &Backup) -> Result<(), PortError> {
+        // 1. The coordinator has already verified restorability and consent;
+        //    here we re-assert restorability defensively at the adapter boundary.
+        if !backup.is_restorable() {
+            return Err(PortError::DeviceNotAvailable(format!(
+                "backup {:?} is not restorable",
+                backup.id
+            )));
+        }
+
+        // 2. Run idevicebackup2 restore into the backup directory.
+        let (status, stdout, _stderr) = self.runner.run_tool_with_timeout(
+            iphone_domain::NativeTool::IdeviceBackup2,
+            &[
+                OsString::from("restore"),
+                OsString::from(backup.path.as_os_str()),
+            ],
+            // 10 minute default deadline; a hung restore must not block.
+            std::time::Duration::from_secs(600),
+            10 * 1024 * 1024, // 10 MiB output cap
+        )?;
+
+        if status != 0 {
+            return Err(PortError::NativeTool(format!(
+                "idevicebackup2 restore exited with status {status}: {stdout}"
+            )));
+        }
+
+        Ok(())
     }
 }
 
 impl BackupCatalogPort for BackupAdapter {
     fn list_backups(&self) -> Result<Vec<Backup>, PortError> {
-        // FileSystemPort does not expose a recursive directory walk; the
-        // coordinator is responsible for providing a concrete implementation
-        // when the adapter is wired into production.
-        Err(PortError::NotImplemented(
-            "backup catalog requires filesystem walk integration spike".into(),
-        ))
+        // Read-only scan of the managed backup root. Returns one Backup
+        // record per immediate subdirectory. Each record is reported in
+        // Partial state until the coordinator or inspection verifies it;
+        // the manifest and compatibility are filled lazily on inspection.
+        let mut backups: Vec<Backup> = Vec::new();
+
+        let entries = self.filesystem.read_dir(&self.backup_root)?;
+        for entry in entries {
+            let metadata = std::fs::symlink_metadata(&entry)
+                .map_err(|e| PortError::Filesystem(e.to_string()))?;
+            if !metadata.is_dir() {
+                continue;
+            }
+            let name = entry
+                .file_name()
+                .ok_or_else(|| PortError::Filesystem("backup directory without name".into()))?
+                .to_string_lossy()
+                .to_string();
+            // Skip staging directories until they are published.
+            if name.ends_with(".partial") {
+                continue;
+            }
+            backups.push(Backup {
+                id: BackupId::new(),
+                kind: BackupKind::Own,
+                state: BackupState::Partial,
+                source_product_type: None,
+                source_version: None,
+                created_at: self.clock.now(),
+                encrypted: false,
+                path: entry,
+                integrity_manifest: None,
+                compatible_with: None,
+            });
+        }
+
+        Ok(backups)
     }
 }
 
@@ -155,26 +217,54 @@ impl BackupInspectionPort for BackupAdapter {
                 "backup path is not a directory: {path:?}"
             )));
         }
-        Ok(Backup::staging(
-            BackupKind::External,
-            None,
-            None,
-            false,
-            path.to_path_buf(),
-        ))
+        Ok(Backup {
+            id: BackupId::new(),
+            kind: BackupKind::External,
+            state: BackupState::Unknown,
+            source_product_type: None,
+            source_version: None,
+            created_at: self.clock.now(),
+            encrypted: false,
+            path: path.to_path_buf(),
+            integrity_manifest: None,
+            compatible_with: None,
+        })
     }
 }
 
 impl BackupAdapter {
     /// Calculate a local integrity manifest for everything under `root`.
-    fn calculate_manifest(&self, _root: &Path) -> Result<IntegrityManifest, PortError> {
-        // FileSystemPort does not expose recursive walk or hash; return a
-        // placeholder manifest that the caller/adapters can refine once the
-        // port is extended. This keeps creation atomic and testable.
+    ///
+    /// Walks the directory tree recursively, hashing every regular file with
+    /// SHA-256. Symlinks and special files are skipped (not followed).
+    fn calculate_manifest(&self, root: &Path) -> Result<IntegrityManifest, PortError> {
+        let mut total_size: u64 = 0;
+        let mut file_count: u64 = 0;
+        let mut hasher = Sha256::new();
+
+        let mut stack = vec![root.to_path_buf()];
+        while let Some(dir) = stack.pop() {
+            let entries = self.filesystem.read_dir(&dir)?;
+            for entry in entries {
+                // symlink_metadata does not follow symlinks.
+                let metadata = std::fs::symlink_metadata(&entry)
+                    .map_err(|e| PortError::Filesystem(e.to_string()))?;
+                if metadata.is_dir() {
+                    stack.push(entry);
+                } else if metadata.is_file() {
+                    let bytes = self.filesystem.read_bytes(&entry)?;
+                    hasher.update(&bytes);
+                    total_size += bytes.len() as u64;
+                    file_count += 1;
+                }
+            }
+        }
+
+        let hash = format!("{:x}", hasher.finalize());
         Ok(IntegrityManifest {
-            total_size_bytes: 0,
-            file_count: 0,
-            manifest_hash: "placeholder".into(),
+            total_size_bytes: total_size,
+            file_count,
+            manifest_hash: hash,
             verified_at: self.clock.now(),
         })
     }
