@@ -32,6 +32,17 @@ fn main() {
     // mapping.
     let subsystem = DeviceSubsystem::new(Arc::new(runner.clone()));
 
+    // Backup adapter with injected runner, filesystem, and clock.
+    // Created inside each cfg block so each coordinator gets its own
+    // BackupAdapter (Arc<BackupAdapter> is not BackupPort).
+    let make_backup = || {
+        BackupAdapter::new(
+            Arc::new(runner.clone()),
+            Arc::new(FilesystemAdapter),
+            Arc::new(SystemClock),
+        )
+    };
+
     #[cfg(feature = "udev-backend")]
     {
         let usb_events = UsbMonitor::new();
@@ -39,7 +50,7 @@ fn main() {
             subsystem.clone(),
             subsystem.clone(),
             PairingAdapter,
-            BackupAdapter,
+            make_backup(),
             BackupInspectionAdapter,
             BackupCatalogAdapter,
             FirmwareCatalogAdapter,
@@ -68,7 +79,7 @@ fn main() {
             subsystem.clone(),
             subsystem.clone(),
             PairingAdapter,
-            BackupAdapter,
+            make_backup(),
             BackupInspectionAdapter,
             BackupCatalogAdapter,
             FirmwareCatalogAdapter,
