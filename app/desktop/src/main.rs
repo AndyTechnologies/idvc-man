@@ -3,6 +3,7 @@
 //! Composition root: wires adapters into use cases and presents them
 //! through GPUI. No safety logic lives here exclusively.
 
+use std::path::Path;
 use std::sync::Arc;
 
 #[cfg(feature = "udev-backend")]
@@ -10,8 +11,8 @@ use iphone_adapters::usb_monitor::UsbMonitor;
 use iphone_adapters::{
     BackupAdapter, BackupCatalogAdapter, BackupInspectionAdapter, DestructiveApprovalAdapter,
     DeviceSubsystem, FilesystemAdapter, FirmwareCatalogAdapter, FirmwareDownloader, HostIntegration,
-    IpswInspector, NetworkConsentAdapter, OperationJournalAdapter, PairingAdapter, ProcessRunner,
-    RestoreAdapter, SystemClock, TrustedExecutableRegistry,
+    IpswInspector, NativeToolIdentity, NetworkConsentAdapter, OperationJournalAdapter,
+    PairingAdapter, ProcessRunner, RestoreAdapter, SystemClock, TrustedExecutableRegistry,
 };
 use iphone_application::coordinator::Coordinator;
 use iphone_domain::{OperationId, OperationRisk};
@@ -116,19 +117,19 @@ fn register_native_tools(registry: &mut TrustedExecutableRegistry) {
     use std::path::Path;
 
     let tools = [
-        (iphone_adapters::NativeToolIdentity::IdeviceId, "idevice_id"),
-        (iphone_adapters::NativeToolIdentity::IdeviceInfo, "ideviceinfo"),
-        (iphone_adapters::NativeToolIdentity::IdevicePair, "idevicepair"),
-        (iphone_adapters::NativeToolIdentity::IdeviceBackup2, "idevicebackup2"),
+        (NativeToolIdentity::IdeviceId, "idevice_id"),
+        (NativeToolIdentity::IdeviceInfo, "ideviceinfo"),
+        (NativeToolIdentity::IdevicePair, "idevicepair"),
+        (NativeToolIdentity::IdeviceBackup2, "idevicebackup2"),
         (
-            iphone_adapters::NativeToolIdentity::Idevicerestore,
+            NativeToolIdentity::Idevicerestore,
             "idevicerestore",
         ),
         (
-            iphone_adapters::NativeToolIdentity::IdeviceEnterRecovery,
+            NativeToolIdentity::IdeviceEnterRecovery,
             "ideviceenterrecovery",
         ),
-        (iphone_adapters::NativeToolIdentity::Irecovery, "irecovery"),
+        (NativeToolIdentity::Irecovery, "irecovery"),
     ];
 
     if let Ok(path_var) = std::env::var("PATH") {

@@ -141,4 +141,15 @@
     enforces a real deadline, kills hung tools, caps captured output, never
     leaks paths/args in errors.
   - `app/desktop/src/main.rs`: composition root wires `BackupAdapter` with
-    injected runner/filesystem/clock.
+    injected runner/filesystem/clock; `TrustedExecutableRegistry` populated
+    from `PATH` at startup (no usbmuxd); all components share one runner.
+  - `crates/iphone-adapters/src/backup_adapter.rs`: `create_backup()` now
+    returns `Verified` with a real SHA-256 integrity manifest; `restore_backup()`
+    runs `idevicebackup2 restore` with timeout; `list_backups()` scans the
+    managed root skipping `.partial`; `inspect_backup()` returns `Unknown`
+    state for external backups; `calculate_manifest()` hashes files recursively.
+  - `crates/iphone-application/src/coordinator.rs`: `create_backup()` operation
+    wired (preflight, consent, DeviceLock RAII, delegate to port); `delegate_operation()`
+    handles `CreateBackup`.
+  - `crates/iphone-application/src/ports.rs`: `FileSystemPort` gains `read_dir()`
+    for recursive manifest calculation.

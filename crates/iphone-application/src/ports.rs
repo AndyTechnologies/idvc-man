@@ -123,6 +123,9 @@ pub trait FileSystemPort {
     fn read_bytes(&self, path: &std::path::Path) -> Result<Vec<u8>, PortError>;
     fn write_bytes(&self, path: &std::path::Path, bytes: &[u8]) -> Result<(), PortError>;
     fn create_dir_all(&self, path: &std::path::Path) -> Result<(), PortError>;
+    /// List the entries of a directory, returning their paths relative to
+    /// the directory itself. Used for recursive manifest calculation.
+    fn read_dir(&self, path: &std::path::Path) -> Result<Vec<std::path::PathBuf>, PortError>;
 }
 
 pub trait UsbEventPort {
