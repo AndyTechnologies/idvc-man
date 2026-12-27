@@ -10,6 +10,7 @@ use iphone_application::ports::{PortError, ProcessRunnerPort};
 use iphone_domain::NativeTool;
 use std::ffi::OsString;
 use std::io::Read;
+use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::thread;
@@ -148,6 +149,13 @@ impl ProcessRunnerPort for ProcessRunner {
         cmd.stdout(Stdio::piped());
         cmd.stderr(Stdio::piped());
 
+        // Run the tool in its own process group so it is fully isolated from
+        // idvc-man. Killing the tool on timeout does not leave orphaned
+        // children: libimobiledevice tools (idevice_id, ideviceinfo,
+        // idevicepair, idevicebackup2, idevicerestore, irecovery) do not
+        // spawn child processes, so killing the group leader is sufficient.
+        cmd.process_group(0);
+
         let mut child = cmd
             .spawn()
             .map_err(|e| PortError::NativeTool(e.to_string()))?;
@@ -182,9 +190,21 @@ impl ProcessRunnerPort for ProcessRunner {
                         child
                             .wait()
                             .map_err(|e| PortError::NativeTool(e.to_string()))?;
-                        let _ = stdout_handle.join();
-                        let _ = stderr_handle.join();
-                        return Err(PortError::Timeout("native tool exceeded deadline".into()));
+                        // Preserve partial output captured before the deadline.
+                        // Errors from joining the capture threads are reported
+                        // alongside the timeout so operators can see how far
+                        // the tool progressed.
+                        let stdout = stdout_handle
+                            .join()
+                            .map_err(|e| PortError::NativeTool(format!("{e:?}")))?
+                            .map_err(|e| PortError::NativeTool(e.to_string()))?;
+                        let stderr = stderr_handle
+                            .join()
+                            .map_err(|e| PortError::NativeTool(format!("{e:?}")))?
+                            .map_err(|e| PortError::NativeTool(e.to_string()))?;
+                        return Err(PortError::Timeout(format!(
+                            "native tool exceeded deadline; partial stdout: {stdout:?}; partial stderr: {stderr:?}"
+                        )));
                     }
                     thread::sleep(Duration::from_millis(10));
                 }
