@@ -3,11 +3,13 @@
 //! Composition root: wires adapters into use cases and presents them
 //! through GPUI. No safety logic lives here exclusively.
 
+use std::sync::Arc;
+
 #[cfg(feature = "udev-backend")]
 use iphone_adapters::usb_monitor::UsbMonitor;
 use iphone_adapters::{
     BackupAdapter, BackupCatalogAdapter, BackupInspectionAdapter, DestructiveApprovalAdapter,
-    DeviceAdapter, FilesystemAdapter, FirmwareCatalogAdapter, FirmwareDownloader, HostIntegration,
+    DeviceSubsystem, FilesystemAdapter, FirmwareCatalogAdapter, FirmwareDownloader, HostIntegration,
     IpswInspector, NetworkConsentAdapter, OperationJournalAdapter, PairingAdapter, ProcessRunner,
     RestoreAdapter, SystemClock, TrustedExecutableRegistry,
 };
@@ -24,18 +26,18 @@ fn main() {
     register_native_tools(&mut registry);
     let runner = ProcessRunner::new(registry);
 
-    // The device adapter implements both discovery and identification;
-    // it receives the same runner instance so discovery and identification
-    // share the trusted registry and execution configuration.
-    let discovery = DeviceAdapter::new(Box::new(runner.clone()));
-    let info = DeviceAdapter::new(Box::new(runner));
+    // The device subsystem implements both discovery and identification
+    // through a single shared DeviceAdapter: both ports share the same
+    // runner, the same trusted registry, and the same UDID -> DeviceId
+    // mapping.
+    let subsystem = DeviceSubsystem::new(Arc::new(runner.clone()));
 
     #[cfg(feature = "udev-backend")]
     {
         let usb_events = UsbMonitor::new();
         let coordinator = Coordinator::new(
-            discovery,
-            info,
+            subsystem.clone(),
+            subsystem.clone(),
             PairingAdapter,
             BackupAdapter,
             BackupInspectionAdapter,
@@ -44,7 +46,7 @@ fn main() {
             FirmwareDownloader::new(std::path::PathBuf::from("cache/firmware")),
             IpswInspector,
             RestoreAdapter,
-            ProcessRunner::new(TrustedExecutableRegistry::new()),
+            runner,
             FilesystemAdapter,
             usb_events,
             NetworkConsentAdapter,
@@ -63,8 +65,8 @@ fn main() {
     {
         let usb_events = iphone_adapters::stub_adapters::UsbEventsAdapter;
         let coordinator = Coordinator::new(
-            discovery,
-            info,
+            subsystem.clone(),
+            subsystem.clone(),
             PairingAdapter,
             BackupAdapter,
             BackupInspectionAdapter,
@@ -73,7 +75,7 @@ fn main() {
             FirmwareDownloader::new(std::path::PathBuf::from("cache/firmware")),
             IpswInspector,
             RestoreAdapter,
-            ProcessRunner::new(TrustedExecutableRegistry::new()),
+            runner,
             FilesystemAdapter,
             usb_events,
             NetworkConsentAdapter,
@@ -91,13 +93,43 @@ fn main() {
 
 /// Registers the native tools idvc-man is allowed to invoke.
 ///
-/// Paths are resolved to canonical, absolute locations. Only these
-/// identities may be executed; no caller-controlled path can reach the
-/// process runner.
-fn register_native_tools(_registry: &mut TrustedExecutableRegistry) {
-    // The exact on-disk locations of libimobiledevice tools vary by
-    // distribution. Registration of intent happens here; the actual path
-    // binding is validated at packaging time. No usbmuxd entry: idvc-man
-    // reuses the host-managed daemon.
-    let _ = _registry;
+/// Tools are located on `PATH` at startup and bound to their canonical,
+/// absolute paths. Only these identities may be executed; no caller-controlled
+/// path can reach the process runner. Tools not found on `PATH` are simply
+/// not registered; operations that need them will fail with a typed error
+/// rather than executing an untrusted binary.
+///
+/// No usbmuxd entry: idvc-man reuses the host-managed daemon and never
+/// launches or restarts a competing privileged instance.
+fn register_native_tools(registry: &mut TrustedExecutableRegistry) {
+    use std::path::Path;
+
+    let tools = [
+        (iphone_adapters::NativeToolIdentity::IdeviceId, "idevice_id"),
+        (iphone_adapters::NativeToolIdentity::IdeviceInfo, "ideviceinfo"),
+        (iphone_adapters::NativeToolIdentity::IdevicePair, "idevicepair"),
+        (iphone_adapters::NativeToolIdentity::IdeviceBackup2, "idevicebackup2"),
+        (
+            iphone_adapters::NativeToolIdentity::Idevicerestore,
+            "idevicerestore",
+        ),
+        (
+            iphone_adapters::NativeToolIdentity::IdeviceEnterRecovery,
+            "ideviceenterrecovery",
+        ),
+        (iphone_adapters::NativeToolIdentity::Irecovery, "irecovery"),
+    ];
+
+    if let Ok(path_var) = std::env::var("PATH") {
+        for dir in path_var.split(':') {
+            for (identity, name) in &tools {
+                let candidate = Path::new(dir).join(name);
+                if candidate.is_file() {
+                    if let Ok(canonical) = candidate.canonicalize() {
+                        let _ = registry.register(*identity, canonical);
+                    }
+                }
+            }
+        }
+    }
 }

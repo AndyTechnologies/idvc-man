@@ -24,9 +24,10 @@
 
 use std::collections::{HashMap, HashSet};
 use std::ffi::OsString;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
+use time::OffsetDateTime;
 
-use crate::process_runner::ProcessRunner;
+use crate::process_runner::{ProcessRunner, TrustedExecutableRegistry};
 use iphone_application::ports::{
     DeviceDiscoveryPort, DeviceInfoPort, PortError, ProcessRunnerPort,
 };
@@ -34,12 +35,22 @@ use iphone_domain::{
     Device, DeviceId, DeviceState, FirmwareBuild, NativeTool, PairingStatus, ProductType,
 };
 
+/// Single entry in the UDID -> DeviceId registry.
+///
+/// `last_seen` records when the UDID was last observed by discovery. It
+/// drives the expiration policy: entries not seen within a grace window are
+/// eligible for cleanup. Raw UDIDs never leave this adapter.
+struct RegistryEntry {
+    device_id: DeviceId,
+    last_seen: Option<OffsetDateTime>,
+}
+
 /// UDID -> DeviceId registry, scoped to one `DeviceAdapter` instance.
 ///
 /// Not static: the adapter's lifetime bounds the registry, so entries can
 /// be cleaned up on disconnect/shutdown. UDIDs never leave this adapter.
 struct UdidDeviceIdRegistry {
-    map: Mutex<HashMap<String, DeviceId>>,
+    map: Mutex<HashMap<String, RegistryEntry>>,
     reverse: Mutex<HashMap<DeviceId, String>>,
     order: Mutex<Vec<String>>, // insertion order, for FIFO expiry
 }
@@ -55,45 +66,133 @@ impl UdidDeviceIdRegistry {
 
     /// Returns the stable `DeviceId` for `udid`, assigning a new one on
     /// first sight. Same UDID always yields the same `DeviceId` while the
-    /// adapter instance lives.
-    fn device_id_for(&self, udid: &str) -> DeviceId {
-        let mut map = self.map.lock().expect("UDID registry mutex poisoned");
-        let mut reverse = self.reverse.lock().expect("UDID reverse mutex poisoned");
-        let mut order = self.order.lock().expect("UDID order mutex poisoned");
-        if let Some(&id) = map.get(udid) {
-            return id;
+    /// adapter instance lives. Updates `last_seen` on every hit.
+    ///
+    /// Returns an error if a registry mutex is poisoned.
+    fn device_id_for(&self, udid: &str) -> Result<DeviceId, PortError> {
+        let mut map = self.map.lock().map_err(|e| {
+            PortError::NativeTool(format!("UDID registry mutex poisoned: {e}"))
+        })?;
+        let mut reverse = self.reverse.lock().map_err(|e| {
+            PortError::NativeTool(format!("UDID reverse mutex poisoned: {e}"))
+        })?;
+        let mut order = self.order.lock().map_err(|e| {
+            PortError::NativeTool(format!("UDID order mutex poisoned: {e}"))
+        })?;
+        if let Some(entry) = map.get(udid) {
+            return Ok(entry.device_id);
         }
         let id = DeviceId::new();
-        map.insert(udid.to_string(), id);
+        map.insert(
+            udid.to_string(),
+            RegistryEntry {
+                device_id: id,
+                last_seen: Some(OffsetDateTime::now_utc()),
+            },
+        );
         reverse.insert(id, udid.to_string());
         order.push(udid.to_string());
-        id
+        Ok(id)
     }
 
     /// Returns the UDID for a `device_id`, if known.
-    fn udid_for(&self, device_id: &DeviceId) -> Option<String> {
-        self.reverse
+    ///
+    /// Returns an error if a registry mutex is poisoned.
+    fn udid_for(&self, device_id: &DeviceId) -> Result<Option<String>, PortError> {
+        Ok(self
+            .reverse
             .lock()
-            .expect("UDID reverse mutex poisoned")
+            .map_err(|e| PortError::NativeTool(format!("UDID reverse mutex poisoned: {e}")))?
             .get(device_id)
-            .cloned()
+            .cloned())
     }
 
     /// Removes a UDID from the registry (device disconnected/shutdown).
-    fn remove(&self, udid: &str) {
-        let mut map = self.map.lock().expect("UDID registry mutex poisoned");
-        let mut reverse = self.reverse.lock().expect("UDID reverse mutex poisoned");
-        let mut order = self.order.lock().expect("UDID order mutex poisoned");
-        if let Some(id) = map.get(udid) {
-            reverse.remove(id);
+    ///
+    /// Returns an error if a registry mutex is poisoned.
+    fn remove(&self, udid: &str) -> Result<(), PortError> {
+        let mut map = self.map.lock().map_err(|e| {
+            PortError::NativeTool(format!("UDID registry mutex poisoned: {e}"))
+        })?;
+        let mut reverse = self.reverse.lock().map_err(|e| {
+            PortError::NativeTool(format!("UDID reverse mutex poisoned: {e}"))
+        })?;
+        let mut order = self.order.lock().map_err(|e| {
+            PortError::NativeTool(format!("UDID order mutex poisoned: {e}"))
+        })?;
+        if let Some(entry) = map.get(udid) {
+            reverse.remove(&entry.device_id);
         }
         map.remove(udid);
         order.retain(|u| u != udid);
+        Ok(())
+    }
+
+    /// Removes entries not seen since `cutoff`. Returns the `DeviceId`s
+    /// that were removed.
+    ///
+    /// Returns an error if a registry mutex is poisoned.
+    fn expire_older_than(
+        &self,
+        cutoff: OffsetDateTime,
+    ) -> Result<Vec<DeviceId>, PortError> {
+        let mut map = self.map.lock().map_err(|e| {
+            PortError::NativeTool(format!("UDID registry mutex poisoned: {e}"))
+        })?;
+        let mut reverse = self.reverse.lock().map_err(|e| {
+            PortError::NativeTool(format!("UDID reverse mutex poisoned: {e}"))
+        })?;
+        let mut order = self.order.lock().map_err(|e| {
+            PortError::NativeTool(format!("UDID order mutex poisoned: {e}"))
+        })?;
+
+        let mut removed = Vec::new();
+        map.retain(|_udid, entry| {
+            let keep = match entry.last_seen {
+                Some(seen) => seen >= cutoff,
+                None => true, // never expire entries without a timestamp
+            };
+            if !keep {
+                reverse.remove(&entry.device_id);
+                removed.push(entry.device_id);
+            }
+            keep
+        });
+        order.retain(|u| map.contains_key(u));
+        Ok(removed)
+    }
+
+    /// Removes all entries from the registry (shutdown). Returns the
+    /// `DeviceId`s that were removed.
+    ///
+    /// Returns an error if a registry mutex is poisoned.
+    fn shutdown(&self) -> Result<Vec<DeviceId>, PortError> {
+        let mut map = self.map.lock().map_err(|e| {
+            PortError::NativeTool(format!("UDID registry mutex poisoned: {e}"))
+        })?;
+        let mut reverse = self.reverse.lock().map_err(|e| {
+            PortError::NativeTool(format!("UDID reverse mutex poisoned: {e}"))
+        })?;
+        let mut order = self.order.lock().map_err(|e| {
+            PortError::NativeTool(format!("UDID order mutex poisoned: {e}"))
+        })?;
+
+        let removed: Vec<DeviceId> = map.values().map(|e| e.device_id).collect();
+        map.clear();
+        reverse.clear();
+        order.clear();
+        Ok(removed)
     }
 
     /// Number of tracked UDIDs (for tests / observability).
-    fn len(&self) -> usize {
-        self.map.lock().expect("UDID registry mutex poisoned").len()
+    ///
+    /// Returns an error if a registry mutex is poisoned.
+    fn len(&self) -> Result<usize, PortError> {
+        Ok(self
+            .map
+            .lock()
+            .map_err(|e| PortError::NativeTool(format!("UDID registry mutex poisoned: {e}")))?
+            .len())
     }
 }
 
@@ -108,12 +207,12 @@ pub(crate) struct IdeviceInfo {
 /// Device adapter: composed by the composition root with an injected
 /// `ProcessRunnerPort`.
 pub struct DeviceAdapter {
-    runner: Box<dyn ProcessRunnerPort>,
+    runner: Arc<dyn ProcessRunnerPort>,
     registry: UdidDeviceIdRegistry,
 }
 
 impl DeviceAdapter {
-    pub fn new(runner: Box<dyn ProcessRunnerPort>) -> Self {
+    pub fn new(runner: Arc<dyn ProcessRunnerPort>) -> Self {
         Self {
             runner,
             registry: UdidDeviceIdRegistry::new(),
@@ -133,11 +232,30 @@ impl DeviceDiscoveryPort for DeviceAdapter {
         let udids = Self::list_usb_udids(self.runner.as_ref())?;
         let mut devices = Vec::with_capacity(udids.len());
         for udid in udids {
-            devices.push(Self::identify_device_by_udid(
+            match Self::identify_device_by_udid(
                 self.runner.as_ref(),
                 &self.registry,
                 &udid,
-            )?);
+            ) {
+                Ok(device) => devices.push(device),
+                Err(e) => {
+                    // A failure identifying one device must not abort the
+                    // whole inventory. Record the diagnostic and keep the
+                    // device as Connected (it was visible on USB) with
+                    // unknown product/pairing information.
+                    let _device_id = self.registry.device_id_for(&udid)?;
+                    devices.push(Device::new(
+                        None,
+                        None,
+                        None,
+                        DeviceState::Connected,
+                        PairingStatus::Unknown,
+                        Some(e.to_string()),
+                    ));
+                    // Registry entry remains; do not remove on transient
+                    // identification failure.
+                }
+            }
         }
         Ok(devices)
     }
@@ -145,9 +263,14 @@ impl DeviceDiscoveryPort for DeviceAdapter {
 
 impl DeviceInfoPort for DeviceAdapter {
     fn identify_device(&self, device_id: &DeviceId) -> Result<Device, PortError> {
-        let udid = self.registry.udid_for(device_id).ok_or_else(|| {
-            PortError::DeviceNotAvailable(format!("device {device_id:?} not known"))
-        })?;
+        let udid = match self.registry.udid_for(device_id)? {
+            Some(udid) => udid,
+            None => {
+                return Err(PortError::DeviceNotAvailable(format!(
+                    "device {device_id:?} not known"
+                )));
+            }
+        };
         Self::identify_device_by_udid(self.runner.as_ref(), &self.registry, &udid)
     }
 }
@@ -217,7 +340,7 @@ impl DeviceAdapter {
     ) -> Result<Device, PortError> {
         let info = Self::read_device_info(runner, udid)?;
         let pairing = Self::pairing_status(runner, udid)?;
-        let device_id = registry.device_id_for(udid);
+        let device_id = registry.device_id_for(udid)?;
         let product_type = info
             .product_type
             .map(ProductType::new)
@@ -231,6 +354,7 @@ impl DeviceAdapter {
             info.build_version.map(FirmwareBuild),
             DeviceState::Connected,
             pairing,
+            None,
         );
         device.id = device_id;
         Ok(device)
@@ -260,9 +384,10 @@ impl DeviceAdapter {
 
     /// Read-only pairing status via `idevicepair -u <UDID> validate`.
     ///
-    /// Exit code 0 means `Paired`; any other exit code means `NotPaired`.
-    /// Tool/transport errors propagate as `PortError` (they are not
-    /// collapsed into `NotPaired`).
+    /// Exit code 0 means `Paired`; exit code 1 means `NotPaired` (host ID
+    /// not recognised by the device). Any other exit code or transport
+    /// error yields `Unknown` rather than collapsing every non-zero exit
+    /// into `NotPaired`. Tool/transport errors propagate as `PortError`.
     fn pairing_status(
         runner: &dyn ProcessRunnerPort,
         udid: &str,
@@ -275,11 +400,51 @@ impl DeviceAdapter {
                 OsString::from("validate"),
             ],
         )?;
-        Ok(if status == 0 {
-            PairingStatus::Paired
-        } else {
-            PairingStatus::NotPaired
+        Ok(match status {
+            0 => PairingStatus::Paired,
+            1 => PairingStatus::NotPaired,
+            _ => {
+                // Non-zero, non-1 exit codes indicate transport or internal
+                // errors rather than a clear not-paired determination.
+                PairingStatus::Unknown
+            }
         })
+    }
+}
+
+/// Shared device subsystem: a single `DeviceAdapter` exposed through both
+/// `DeviceDiscoveryPort` and `DeviceInfoPort`, so discovery and
+/// identification share the same runner, the same trusted registry, and
+/// the same UDID -> DeviceId mapping.
+pub struct DeviceSubsystem {
+    adapter: Arc<DeviceAdapter>,
+}
+
+impl DeviceSubsystem {
+    pub fn new(runner: Arc<dyn ProcessRunnerPort>) -> Self {
+        Self {
+            adapter: Arc::new(DeviceAdapter::new(runner)),
+        }
+    }
+}
+
+impl Clone for DeviceSubsystem {
+    fn clone(&self) -> Self {
+        Self {
+            adapter: Arc::clone(&self.adapter),
+        }
+    }
+}
+
+impl DeviceDiscoveryPort for DeviceSubsystem {
+    fn discover_devices(&self) -> Result<Vec<Device>, PortError> {
+        self.adapter.discover_devices()
+    }
+}
+
+impl DeviceInfoPort for DeviceSubsystem {
+    fn identify_device(&self, device_id: &DeviceId) -> Result<Device, PortError> {
+        self.adapter.identify_device(device_id)
     }
 }
 
@@ -547,6 +712,19 @@ mod tests {
     }
 
     #[test]
+    fn pairing_unknown_when_validate_exit_code_is_not_zero_or_one() {
+        let runner = RunnerHandle(std::sync::Arc::new(
+            FakeRunner::new()
+                .with_response(NativeTool::IdeviceId, 0, &format!("{UDID_A}\n"), "")
+                .with_response(NativeTool::IdeviceInfo, 0, info_response(), "")
+                .with_response(NativeTool::IdevicePair, 255, "internal error\n", ""),
+        ));
+        let registry = UdidDeviceIdRegistry::new();
+        let device = DeviceAdapter::identify_device_by_udid(&runner, &registry, UDID_A).unwrap();
+        assert_eq!(device.pairing, PairingStatus::Unknown);
+    }
+
+    #[test]
     fn missing_product_info_fields_are_none() {
         let runner = RunnerHandle(std::sync::Arc::new(
             FakeRunner::new()
@@ -623,7 +801,7 @@ mod tests {
         // The adapter must use the runner injected at construction, not
         // create its own. Verify by counting calls to the injected fake.
         let runner = discovery_runner();
-        let adapter = DeviceAdapter::new(Box::new(runner.clone()));
+        let adapter = DeviceAdapter::new(Arc::new(runner.clone()));
         let _ = adapter.discover_devices();
         let calls = runner.calls_for(NativeTool::IdeviceId);
         assert!(!calls.is_empty(), "adapter must call the injected runner");
@@ -702,12 +880,12 @@ mod tests {
     #[test]
     fn registry_removes_udid_on_disconnect() {
         let registry = UdidDeviceIdRegistry::new();
-        let id_a = registry.device_id_for(UDID_A);
-        assert_eq!(registry.len(), 1);
-        registry.remove(UDID_A);
-        assert_eq!(registry.len(), 0);
+        let id_a = registry.device_id_for(UDID_A).unwrap();
+        assert_eq!(registry.len().unwrap(), 1);
+        registry.remove(UDID_A).unwrap();
+        assert_eq!(registry.len().unwrap(), 0);
         // A new lookup after removal assigns a fresh DeviceId.
-        let id_a2 = registry.device_id_for(UDID_A);
+        let id_a2 = registry.device_id_for(UDID_A).unwrap();
         assert_ne!(id_a, id_a2);
     }
 }

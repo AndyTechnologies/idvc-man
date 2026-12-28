@@ -193,15 +193,21 @@ impl ProcessRunnerPort for ProcessRunner {
                         // Preserve partial output captured before the deadline.
                         // Errors from joining the capture threads are reported
                         // alongside the timeout so operators can see how far
-                        // the tool progressed.
-                        let stdout = stdout_handle
+                        // the tool progressed. If either stream exceeded the
+                        // byte bound, surface OutputExceeded instead of a bare
+                        // timeout so callers know output was truncated by the
+                        // limit rather than genuinely complete.
+                        let (stdout, stdout_exceeded) = stdout_handle
                             .join()
                             .map_err(|e| PortError::NativeTool(format!("{e:?}")))?
                             .map_err(|e| PortError::NativeTool(e.to_string()))?;
-                        let stderr = stderr_handle
+                        let (stderr, stderr_exceeded) = stderr_handle
                             .join()
                             .map_err(|e| PortError::NativeTool(format!("{e:?}")))?
                             .map_err(|e| PortError::NativeTool(e.to_string()))?;
+                        if stdout_exceeded || stderr_exceeded {
+                            return Err(PortError::OutputExceeded(max_output_size));
+                        }
                         return Err(PortError::Timeout(format!(
                             "native tool exceeded deadline; partial stdout: {stdout:?}; partial stderr: {stderr:?}"
                         )));
@@ -211,28 +217,54 @@ impl ProcessRunnerPort for ProcessRunner {
             }
         };
 
-        let stdout = stdout_handle
+        let (stdout, stdout_exceeded) = stdout_handle
             .join()
             .map_err(|e| PortError::NativeTool(format!("{e:?}")))?
             .map_err(|e| PortError::NativeTool(e.to_string()))?;
-        let stderr = stderr_handle
+        let (stderr, stderr_exceeded) = stderr_handle
             .join()
             .map_err(|e| PortError::NativeTool(format!("{e:?}")))?
             .map_err(|e| PortError::NativeTool(e.to_string()))?;
+        if stdout_exceeded || stderr_exceeded {
+            return Err(PortError::OutputExceeded(max_output_size));
+        }
 
         Ok((status.code().unwrap_or(-1), stdout, stderr))
     }
 }
 
 /// Reads at most `limit` bytes from `reader`, returning them as a lossless
-/// UTF-8 string.
-fn read_limited(reader: impl Read, limit: usize) -> Result<String, PortError> {
-    let mut buf = Vec::new();
-    reader
-        .take(limit as u64)
-        .read_to_end(&mut buf)
-        .map_err(|e| PortError::NativeTool(e.to_string()))?;
-    Ok(String::from_utf8_lossy(&buf).to_string())
+/// UTF-8 string. Returns `PortError::OutputExceeded` if more than `limit`
+/// bytes are available, so callers know the capture was truncated by the
+/// bound rather than genuinely complete.
+fn read_limited(mut reader: impl Read, limit: usize) -> Result<(String, bool), PortError> {
+    // Read up to limit + 1 bytes: if we can read limit+1, output exceeded
+    // the bound. We only return the first `limit` bytes as the string.
+    let mut buf = Vec::with_capacity(limit + 1);
+    let mut remaining = limit + 1;
+    let mut truncated = false;
+
+    while remaining > 0 {
+        let chunk_size = remaining.min(4096);
+        let mut chunk = vec![0u8; chunk_size];
+        let n = reader
+            .read(&mut chunk)
+            .map_err(|e| PortError::NativeTool(e.to_string()))?;
+        if n == 0 {
+            break; // EOF: no more data
+        }
+        buf.extend_from_slice(&chunk[..n]);
+        remaining -= n;
+        if buf.len() > limit {
+            truncated = true;
+            break;
+        }
+    }
+
+    Ok((
+        String::from_utf8_lossy(&buf[..buf.len().min(limit)]).to_string(),
+        truncated,
+    ))
 }
 
 #[cfg(test)]

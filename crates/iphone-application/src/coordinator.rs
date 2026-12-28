@@ -864,6 +864,7 @@ mod tests {
             Some(FirmwareBuild("21A350".into())),
             DeviceState::Connected,
             PairingStatus::Paired,
+            None,
         );
         let discovery = FakeDiscovery {
             devices: std::sync::Mutex::new(vec![device.clone()]),
@@ -930,6 +931,7 @@ mod tests {
             Some(FirmwareBuild("21A350".into())),
             DeviceState::Connected,
             PairingStatus::Paired,
+            None,
         );
         let info = FakeInfo {
             device: std::sync::Mutex::new(Some(device.clone())),
@@ -996,6 +998,7 @@ mod tests {
             Some(FirmwareBuild("21A350".into())),
             DeviceState::Connected,
             PairingStatus::Paired,
+            None,
         );
         let info = FakeInfo {
             device: std::sync::Mutex::new(Some(device.clone())),

@@ -116,6 +116,10 @@ pub struct Device {
     pub pairing: PairingStatus,
     /// Last successful reconciliation timestamp. Never log UDID/serial here.
     pub last_seen: Option<OffsetDateTime>,
+    /// Diagnostic message when the device could not be fully identified.
+    /// Populated when a port error prevented complete identification;
+    /// never contains UDID or other sensitive device identifiers.
+    pub diagnostic: Option<String>,
 }
 
 impl Device {
@@ -125,6 +129,7 @@ impl Device {
         build_version: Option<FirmwareBuild>,
         state: DeviceState,
         pairing: PairingStatus,
+        diagnostic: Option<String>,
     ) -> Self {
         Self {
             id: DeviceId::new(),
@@ -134,6 +139,7 @@ impl Device {
             state,
             pairing,
             last_seen: None,
+            diagnostic,
         }
     }
 
@@ -211,6 +217,7 @@ mod tests {
             None,
             DeviceState::Unknown,
             PairingStatus::Unknown,
+            None,
         );
         assert_eq!(device.state, DeviceState::Unknown);
         assert!(device.product_type.is_none());
@@ -230,6 +237,7 @@ mod tests {
             Some(FirmwareBuild("21A350".into())),
             DeviceState::Connected,
             PairingStatus::Paired,
+            None,
         );
         assert!(matches!(device.state, DeviceState::Connected));
         assert!(device.is_paired());
@@ -252,6 +260,7 @@ mod tests {
             Some(build.clone()),
             DeviceState::Connected,
             PairingStatus::NotPaired,
+            None,
         );
         let paired = Device::new(
             Some(pt.clone()),
@@ -259,6 +268,7 @@ mod tests {
             Some(build.clone()),
             DeviceState::Connected,
             PairingStatus::Paired,
+            None,
         );
         let disconnected = Device::new(
             Some(pt),
@@ -266,6 +276,7 @@ mod tests {
             Some(build),
             DeviceState::Disconnected,
             PairingStatus::NotPaired,
+            None,
         );
         assert!(connected.is_usable());
         assert!(paired.is_usable());
@@ -281,7 +292,9 @@ mod tests {
             &DeviceState::Dfu,
             &DeviceState::Unknown,
         ] {
-            let device = Device::new(None, None, None, (*state).clone(), PairingStatus::Unknown);
+            let device = Device::new(
+                None, None, None, (*state).clone(), PairingStatus::Unknown, None,
+            );
             assert!(!device.is_usable(), "{state:?} must not be usable");
         }
     }
@@ -294,6 +307,7 @@ mod tests {
             None,
             DeviceState::Disconnected,
             PairingStatus::Paired,
+            None,
         );
         assert!(!disconnected_but_paired.is_usable());
         assert!(disconnected_but_paired.is_paired());
@@ -304,6 +318,7 @@ mod tests {
             None,
             DeviceState::Connected,
             PairingStatus::NotPaired,
+            None,
         );
         assert!(connected_but_not_paired.is_usable());
         assert!(!connected_but_not_paired.is_paired());
@@ -317,6 +332,7 @@ mod tests {
             None,
             DeviceState::Connected,
             PairingStatus::Unknown,
+            None,
         );
         assert!(device.is_usable());
         assert!(!device.is_paired());

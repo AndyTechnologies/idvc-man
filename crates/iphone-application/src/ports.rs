@@ -20,6 +20,8 @@ pub enum PortError {
     Filesystem(String),
     #[error("timeout: {0}")]
     Timeout(String),
+    #[error("native tool output exceeded limit of {0} bytes")]
+    OutputExceeded(usize),
 }
 
 pub trait DeviceDiscoveryPort {

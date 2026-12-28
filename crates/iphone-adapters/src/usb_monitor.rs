@@ -52,6 +52,19 @@ impl WakePipe {
                 return Err(PortError::NativeTool("cannot create wake-up pipe".into()));
             }
         }
+        // Close-on-exec: file descriptors must not leak into child processes.
+        let set_cloexec = |fd: i32| -> Result<(), PortError> {
+            let flags = unsafe { libc::fcntl(fd, libc::F_GETFD, 0) };
+            if flags < 0 {
+                return Err(PortError::NativeTool(format!("fcntl F_GETFD failed: {fd}")));
+            }
+            if unsafe { libc::fcntl(fd, libc::F_SETFD, flags | libc::FD_CLOEXEC) } < 0 {
+                return Err(PortError::NativeTool(format!("fcntl F_SETFD failed: {fd}")));
+            }
+            Ok(())
+        };
+        set_cloexec(fds[0])?;
+        set_cloexec(fds[1])?;
         Ok(Self {
             read_fd: fds[0],
             write_fd: fds[1],
@@ -311,7 +324,12 @@ fn run_monitor_loop(
             )
         };
         if rc < 0 {
-            return Err(PortError::NativeTool(format!("udev poll failed")));
+            // errno may be EINTR: retry rather than failing the worker.
+            let errno = unsafe { *libc::__errno_location() };
+            if errno == libc::EINTR {
+                continue;
+            }
+            return Err(PortError::NativeTool(format!("udev poll failed: errno {errno}")));
         }
         if rc == 0 {
             continue; // timeout: re-check stopped flag
@@ -321,6 +339,14 @@ fn run_monitor_loop(
             break;
         }
         if fds[0].revents & POLLIN == 0 {
+            // Error or hangup on the udev fd: stop the worker so the
+            // caller can retry via the subscription lifecycle.
+            if fds[0].revents & (POLLERR | POLLHUP | POLLNVAL) != 0 {
+                return Err(PortError::NativeTool(format!(
+                    "udev socket fd error: revents={:?}",
+                    fds[0].revents
+                )));
+            }
             continue;
         }
         // Drain all pending udev events without blocking.
