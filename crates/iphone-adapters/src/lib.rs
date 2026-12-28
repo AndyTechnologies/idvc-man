@@ -24,6 +24,7 @@ pub mod http_client;
 pub mod ipsw_inspector;
 pub mod process_runner;
 pub mod stub_adapters;
+pub mod usb_monitor;
 
 pub use backup_adapter::*;
 pub use device_adapter::*;
@@ -33,3 +34,4 @@ pub use http_client::*;
 pub use ipsw_inspector::*;
 pub use process_runner::*;
 pub use stub_adapters::*;
+pub use usb_monitor::*;

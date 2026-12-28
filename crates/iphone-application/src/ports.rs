@@ -3,7 +3,7 @@
 //! Ports expose typed results, progress, and classified failures — never
 //! raw `std::process::Output` or strings parsed inside the domain.
 
-use iphone_domain::{Device, OperationId};
+use iphone_domain::{Device, OperationId, PairingStatus};
 use thiserror::Error;
 
 #[derive(Error, Debug, Clone, PartialEq, Eq)]
@@ -20,19 +20,33 @@ pub enum PortError {
     Filesystem(String),
     #[error("timeout: {0}")]
     Timeout(String),
+    #[error("native tool output exceeded limit of {0} bytes")]
+    OutputExceeded(usize),
 }
 
 pub trait DeviceDiscoveryPort {
     fn discover_devices(&self) -> Result<Vec<Device>, PortError>;
 }
 
+/// Read-only device identification: reports `ProductType`,
+/// `ProductVersion` and `BuildVersion` per `DeviceId`. The fields are
+/// `Option` when the device reports none (Recovery/DFU, or not yet
+/// identified). This is the port the adapter implements to identify a
+/// device by client-side `DeviceId`; raw UDIDs never cross it.
 pub trait DeviceInfoPort {
     fn identify_device(&self, device_id: &iphone_domain::DeviceId) -> Result<Device, PortError>;
 }
 
 pub trait PairingPort {
     fn request_pairing(&self, device_id: &iphone_domain::DeviceId) -> Result<(), PortError>;
-    fn pairing_status(&self, device_id: &iphone_domain::DeviceId) -> Result<bool, PortError>;
+    /// Read-only pairing validation via `idevicepair validate` (or
+    /// equivalent). Distinguishes `Paired` from `NotPaired`; tool or
+    /// transport failures yield `Unknown` rather than collapsing every
+    /// error into `NotPaired`.
+    fn pairing_status(
+        &self,
+        device_id: &iphone_domain::DeviceId,
+    ) -> Result<PairingStatus, PortError>;
 }
 
 pub trait BackupPort {
@@ -87,6 +101,22 @@ pub trait ProcessRunnerPort {
         identity: iphone_domain::NativeTool,
         args: &[std::ffi::OsString],
     ) -> Result<(i32, String, String), PortError>;
+
+    /// Run `identity` with `args` bounded by `timeout`. Returns
+    /// `PortError::Timeout` and terminates the tool when it does not finish
+    /// before the deadline. Captures stdout/stderr up to `max_output_size`.
+    /// The default implementation delegates to `run_tool`; overrides should
+    /// provide real cancellation.
+    fn run_tool_with_timeout(
+        &self,
+        identity: iphone_domain::NativeTool,
+        args: &[std::ffi::OsString],
+        timeout: std::time::Duration,
+        max_output_size: usize,
+    ) -> Result<(i32, String, String), PortError> {
+        let _ = (identity, args, timeout, max_output_size);
+        self.run_tool(identity, args)
+    }
 }
 
 pub trait FileSystemPort {
@@ -130,11 +160,28 @@ pub trait OperationJournalPort {
 
 // Re-exported so adapters can build synthetic usb events in tests.
 pub mod usb_event {
+    use iphone_domain::DeviceId;
+
+    /// USB device event reported by the discovery subsystem.
+    ///
+    /// Events carry `DeviceId` when the adapter has identified the device.
+    /// Raw UDIDs/serials never appear in USB events.
     #[derive(Debug, Clone, PartialEq, Eq)]
     pub enum Event {
-        DeviceAdded,
-        DeviceRemoved,
-        DeviceReenumerated,
+        /// A device was connected on the USB bus; `device_id` is `None`
+        /// until the adapter identifies the device.
+        DeviceConnected { device_id: Option<DeviceId> },
+        /// A device was disconnected from the USB bus.
+        DeviceDisconnected { device_id: Option<DeviceId> },
+        /// A connected device was re-identified (for example new product
+        /// information after a reconnect).
+        DeviceUpdated { device_id: DeviceId },
+        /// A device was re-enumerated on the bus without identity change.
+        DeviceReenumerated { device_id: Option<DeviceId> },
+        /// Device discovery became unavailable (native tools missing).
+        DiscoveryUnavailable,
+        /// Device discovery is available again.
+        DiscoveryRecovered,
     }
 }
 

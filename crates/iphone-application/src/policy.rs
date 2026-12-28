@@ -427,32 +427,35 @@ mod tests {
 
     #[test]
     fn device_lock_excludes_same_device_across_threads() {
-        use std::sync::atomic::{AtomicBool, Ordering};
+        use std::sync::{Arc, Barrier};
         use std::thread;
 
-        let lock = std::sync::Arc::new(DeviceLock::default());
+        let lock = Arc::new(DeviceLock::default());
         let device_id = DeviceId::new();
 
-        let first_ok = std::sync::Arc::new(AtomicBool::new(false));
-        let second_ok = std::sync::Arc::new(AtomicBool::new(false));
+        let barrier = Arc::new(Barrier::new(2));
 
+        // t1 acquires the lock first and holds it briefly.
         let first = lock.clone();
-        let first_ok_c = first_ok.clone();
+        let barrier_c = barrier.clone();
         let t1 = thread::spawn(move || {
             let _g = first.lock_device(device_id).unwrap();
-            first_ok_c.store(true, Ordering::SeqCst);
+            barrier_c.wait(); // signal: t1 now holds the lock
             thread::sleep(std::time::Duration::from_millis(50));
         });
+        // t2 waits until t1 holds the lock, then tries to lock the same device.
         let second = lock.clone();
-        let second_ok_c = second_ok.clone();
+        let barrier_c2 = barrier.clone();
         let t2 = thread::spawn(move || {
-            second_ok_c.store(second.try_lock(device_id), Ordering::SeqCst);
+            barrier_c2.wait(); // wait for t1 to hold the lock
+            second.try_lock(device_id) // must fail while t1 holds it
         });
         t1.join().unwrap();
-        t2.join().unwrap();
-
-        assert!(first_ok.load(Ordering::SeqCst));
-        assert!(!second_ok.load(Ordering::SeqCst));
+        assert!(
+            !t2.join().unwrap(),
+            "second thread must not lock same device"
+        );
+        // Once t1 released its guard, the device is free again.
         assert!(lock.try_lock(device_id));
     }
 

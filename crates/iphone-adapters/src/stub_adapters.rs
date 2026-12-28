@@ -5,7 +5,7 @@
 //! written against fakes before real native wiring exists.
 
 use iphone_application::ports::*;
-use iphone_domain::{Backup, Device, Firmware, OperationId};
+use iphone_domain::{Backup, Device, Firmware, OperationId, PairingStatus};
 use std::path::Path;
 
 macro_rules! stub_port {
@@ -137,7 +137,10 @@ impl PairingPort for PairingAdapter {
     fn request_pairing(&self, _device_id: &iphone_domain::DeviceId) -> Result<(), PortError> {
         Err(PortError::NotImplemented("pairing not wired".into()))
     }
-    fn pairing_status(&self, _device_id: &iphone_domain::DeviceId) -> Result<bool, PortError> {
+    fn pairing_status(
+        &self,
+        _device_id: &iphone_domain::DeviceId,
+    ) -> Result<PairingStatus, PortError> {
         Err(PortError::NotImplemented("pairing status not wired".into()))
     }
 }
