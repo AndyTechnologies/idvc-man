@@ -23,9 +23,42 @@ use iphone_domain::{
     Backup, BackupId, BackupKind, BackupState, DeviceId, IntegrityManifest, ProductType,
 };
 use sha2::{Digest, Sha256};
+use std::collections::HashMap;
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
+
+/// Internal DeviceId -> UDID registry, scoped to this `BackupAdapter` instance.
+///
+/// The UDID never leaves this adapter: it is used only to build structured
+/// arguments for `idevicebackup2` and never appears in paths, manifests,
+/// error messages, or logs.
+struct DeviceUdidRegistry {
+    map: Mutex<HashMap<DeviceId, String>>,
+}
+
+impl DeviceUdidRegistry {
+    fn new() -> Self {
+        Self {
+            map: Mutex::new(HashMap::new()),
+        }
+    }
+
+    fn register(&self, device_id: &DeviceId, udid: &str) {
+        self.map
+            .lock()
+            .expect("device UDID registry mutex poisoned")
+            .insert(*device_id, udid.to_string());
+    }
+
+    fn udid_for(&self, device_id: &DeviceId) -> Option<String> {
+        self.map
+            .lock()
+            .expect("device UDID registry mutex poisoned")
+            .get(device_id)
+            .cloned()
+    }
+}
 
 /// Backup adapter with injected process runner, filesystem and clock.
 ///
@@ -39,6 +72,9 @@ pub struct BackupAdapter {
     /// Root directory of the managed backup store. All managed backups live
     /// here; nothing outside this tree is ever trusted as managed.
     backup_root: PathBuf,
+    /// Internal mapping from client-side `DeviceId` to the native UDID.
+    /// UDIDs never leave this adapter.
+    device_udids: DeviceUdidRegistry,
 }
 
 impl BackupAdapter {
@@ -47,40 +83,78 @@ impl BackupAdapter {
         filesystem: Arc<dyn FileSystemPort>,
         clock: Arc<dyn ClockPort>,
     ) -> Self {
+        let backup_root = Self::default_backup_root();
         Self {
             runner,
             filesystem,
             clock,
-            backup_root: PathBuf::from("backups"),
+            backup_root,
+            device_udids: DeviceUdidRegistry::new(),
         }
+    }
+
+    /// Returns the default backup root from XDG_DATA_HOME, falling back to
+    /// `~/.local/share/idvc-man/backups`.
+    fn default_backup_root() -> PathBuf {
+        if let Ok(xdg) = std::env::var("XDG_DATA_HOME") {
+            if !xdg.is_empty() {
+                return PathBuf::from(xdg).join("idvc-man/backups");
+            }
+        }
+        if let Ok(home) = std::env::var("HOME") {
+            if !home.is_empty() {
+                return PathBuf::from(home).join(".local/share/idvc-man/backups");
+            }
+        }
+        PathBuf::from("backups")
     }
 
     /// Returns the managed backup root (read-only for consumers).
     pub fn backup_root(&self) -> &Path {
         &self.backup_root
     }
+
+    /// Registers the native UDID associated with a client-side `DeviceId`.
+    /// The UDID is kept privately inside this adapter and never leaks out.
+    pub fn register_device_id(&self, device_id: &DeviceId, udid: &str) {
+        self.device_udids.register(device_id, udid);
+    }
 }
 
 impl BackupPort for BackupAdapter {
-    fn create_backup(&self, _device_id: &DeviceId) -> Result<Backup, PortError> {
-        // 1. Device connectivity and usability validated by the coordinator
-        //    before reaching this adapter. Here we only create the staging
-        //    directory and run the native tool.
+    fn create_backup(&self, device_id: &DeviceId) -> Result<Backup, PortError> {
+        // 1. Resolve the native UDID for this DeviceId internally. The UDID
+        //    never leaves this adapter.
+        let udid = self
+            .device_udids
+            .udid_for(device_id)
+            .ok_or_else(|| {
+                PortError::DeviceNotAvailable(format!(
+                    "device {device_id:?} is not registered with a native UDID"
+                ))
+            })?;
 
         // 2. Unique staging directory under the managed backups root.
-        //    The XDG data root is provided by the filesystem port; here we
-        //    use a fixed relative staging name for determinism in tests.
-        let staging = PathBuf::from(format!(
-            "backups/{}_{}.partial",
+        //    Staging and final directory share the same filesystem so that
+        //    `rename()` can publish atomically.
+        let backup_id = BackupId::new();
+        let staging = self.backup_root.join(format!(
+            "{}_{}.partial",
             self.clock.now().unix_timestamp_nanos(),
-            BackupId::new().0
+            backup_id.0
         ));
         self.filesystem.create_dir_all(&staging)?;
 
-        // 3. Run idevicebackup2 into the staging directory.
+        // 3. Run idevicebackup2 into the staging directory, selecting the
+        //    explicit UDID associated with this DeviceId.
         let (status, stdout, _stderr) = self.runner.run_tool_with_timeout(
             iphone_domain::NativeTool::IdeviceBackup2,
-            &[OsString::from("backup"), staging.as_os_str().to_os_string()],
+            &[
+                OsString::from("-u"),
+                OsString::from(&udid),
+                OsString::from("backup"),
+                staging.as_os_str().to_os_string(),
+            ],
             // 10 minute default deadline; a hung backup must not block.
             std::time::Duration::from_secs(600),
             10 * 1024 * 1024, // 10 MiB output cap
@@ -93,9 +167,16 @@ impl BackupPort for BackupAdapter {
         }
 
         // 4. Verify native backup structure: an apple-backup directory must
-        //    exist inside the staging root.
-        let native_dir = staging.join("apple-backup");
-        if !self.filesystem.create_dir_all(&native_dir).is_ok() && !native_dir.exists() {
+        //    exist inside the staging root. The adapter never creates this
+        //    directory itself; it must be produced by the native tool.
+        let entries = self
+            .filesystem
+            .read_dir(&staging)
+            .map_err(|e| PortError::Filesystem(e.to_string()))?;
+        let has_apple_backup = entries
+            .iter()
+            .any(|e| e.file_name().as_ref() == Some(&std::ffi::OsStr::new("apple-backup")));
+        if !has_apple_backup {
             return Err(PortError::NativeTool(
                 "idevicebackup2 did not produce an apple-backup directory".into(),
             ));
@@ -112,14 +193,18 @@ impl BackupPort for BackupAdapter {
         self.filesystem
             .write_bytes(&manifest_path, &manifest_bytes)?;
 
-        // 7. The staging directory IS the published backup directory.
-        //    The ".partial" suffix communicates staging status to observers;
-        //    the coordinator records the staging→published transition in the
-        //    journal after this call returns successfully.
-        let published_dir = staging;
+        // 7. Atomic publish: rename .partial → final directory. Both paths
+        //    live under the same backup_root so rename() is atomic.
+        let published_dir = self.backup_root.join(format!("{}", backup_id.0));
+        self.filesystem
+            .create_dir_all(&self.backup_root)?;
+        // Remove any leftover from a previous interrupted run with the same id.
+        let _ = std::fs::remove_dir_all(&published_dir);
+        self.filesystem
+            .rename(&staging, &published_dir)?;
 
         Ok(Backup {
-            id: BackupId::new(),
+            id: backup_id,
             kind: BackupKind::Own,
             state: BackupState::Verified,
             source_product_type: None, // filled by coordinator from device info
@@ -142,10 +227,22 @@ impl BackupPort for BackupAdapter {
             )));
         }
 
-        // 2. Run idevicebackup2 restore into the backup directory.
+        // 2. Resolve the native UDID for this DeviceId internally.
+        let udid = self
+            .device_udids
+            .udid_for(device_id)
+            .ok_or_else(|| {
+                PortError::DeviceNotAvailable(format!(
+                    "device {device_id:?} is not registered with a native UDID"
+                ))
+            })?;
+
+        // 3. Run idevicebackup2 restore, selecting the explicit UDID.
         let (status, stdout, _stderr) = self.runner.run_tool_with_timeout(
             iphone_domain::NativeTool::IdeviceBackup2,
             &[
+                OsString::from("-u"),
+                OsString::from(&udid),
                 OsString::from("restore"),
                 OsString::from(backup.path.as_os_str()),
             ],
@@ -247,7 +344,9 @@ impl BackupAdapter {
             let entries = self.filesystem.read_dir(&dir)?;
             for entry in entries {
                 // symlink_metadata does not follow symlinks.
-                let metadata = std::fs::symlink_metadata(&entry)
+                let metadata = self
+                    .filesystem
+                    .symlink_metadata(&entry)
                     .map_err(|e| PortError::Filesystem(e.to_string()))?;
                 if metadata.is_dir() {
                     stack.push(entry);
@@ -297,6 +396,7 @@ mod tests {
     struct FakeRunner {
         calls: std::sync::Mutex<Vec<(iphone_domain::NativeTool, Vec<String>)>>,
         responses: RunnerResponses,
+        fs: Option<Arc<FakeFs>>,
     }
 
     impl FakeRunner {
@@ -304,7 +404,13 @@ mod tests {
             Self {
                 calls: std::sync::Mutex::new(Vec::new()),
                 responses: std::sync::Mutex::new(HashMap::new()),
+                fs: None,
             }
+        }
+
+        fn with_fs(mut self, fs: Arc<FakeFs>) -> Self {
+            self.fs = Some(fs);
+            self
         }
 
         fn with_response(
@@ -343,12 +449,31 @@ mod tests {
                     .map(|a| a.to_string_lossy().to_string())
                     .collect(),
             ));
-            self.responses
+            let response = self
+                .responses
                 .lock()
                 .unwrap()
                 .get(&identity)
                 .cloned()
-                .unwrap_or_else(|| Err(PortError::NativeTool("no scripted response".into())))
+                .unwrap_or_else(|| Err(PortError::NativeTool("no scripted response".into())));
+
+            // If a fake filesystem is shared and idevicebackup2 succeeded,
+            // create the apple-backup directory inside the staging path so the
+            // adapter's structural check passes.
+            if identity == iphone_domain::NativeTool::IdeviceBackup2 {
+                if let Ok((0, _, _)) = &response {
+                    if let Some(fs) = &self.fs {
+                        if let Some(staging) = args.iter().find(|a| {
+                            a.to_string_lossy().contains(".partial")
+                        }) {
+                            let apple_backup = PathBuf::from(staging).join("apple-backup");
+                            fs.dirs.lock().unwrap().push(apple_backup);
+                        }
+                    }
+                }
+            }
+
+            response
         }
 
         fn run_tool_with_timeout(
@@ -405,6 +530,80 @@ mod tests {
             self.dirs.lock().unwrap().push(path.to_path_buf());
             Ok(())
         }
+
+        fn rename(&self, from: &Path, to: &Path) -> Result<(), PortError> {
+            self.dirs
+                .lock()
+                .unwrap()
+                .iter()
+                .position(|d| d == from)
+                .ok_or_else(|| {
+                    PortError::NativeTool(format!("source directory not found: {from:?}"))
+                })?;
+            self.files
+                .lock()
+                .unwrap()
+                .retain(|(p, _)| p != from);
+            self.dirs.lock().unwrap().push(to.to_path_buf());
+            Ok(())
+        }
+
+        fn read_dir(&self, path: &Path) -> Result<Vec<PathBuf>, PortError> {
+            // Simulate directory listing: return entries that live directly
+            // under `path` in the fake filesystem.
+            let mut entries = Vec::new();
+            let dirs = self.dirs.lock().unwrap();
+            let files = self.files.lock().unwrap();
+            let prefix = path.to_string_lossy().to_string();
+            for d in dirs.iter() {
+                if d.starts_with(&prefix) && d != path {
+                    let rest = d.strip_prefix(&prefix).unwrap_or(d);
+                    let first = rest.components().next();
+                    if let Some(std::path::Component::Normal(name)) = first {
+                        entries.push(path.join(name));
+                    }
+                }
+            }
+            for (p, _) in files.iter() {
+                if p.starts_with(&prefix) && p != path {
+                    let rest = p.strip_prefix(&prefix).unwrap_or(p);
+                    let first = rest.components().next();
+                    if let Some(std::path::Component::Normal(name)) = first {
+                        entries.push(path.join(name));
+                    }
+                }
+            }
+            entries.sort();
+            entries.dedup();
+            Ok(entries)
+        }
+
+        fn symlink_metadata(&self, path: &Path) -> Result<std::fs::Metadata, PortError> {
+            let dirs = self.dirs.lock().unwrap();
+            let files = self.files.lock().unwrap();
+            let is_dir = dirs.iter().any(|d| path == d || d.starts_with(path));
+            let is_file = files.iter().any(|(f, _)| path == f);
+            drop(dirs);
+            drop(files);
+
+            if is_dir {
+                let tmp = std::env::temp_dir().join(format!("fake-fs-dir-{}", std::process::id()));
+                std::fs::create_dir_all(&tmp).ok();
+                let md = std::fs::metadata(&tmp);
+                let _ = std::fs::remove_dir_all(&tmp);
+                md.map_err(|e| PortError::Filesystem(e.to_string()))
+            } else if is_file {
+                let tmp = std::env::temp_dir().join(format!("fake-fs-file-{}", std::process::id()));
+                std::fs::File::create(&tmp).ok();
+                let md = std::fs::metadata(&tmp);
+                let _ = std::fs::remove_file(&tmp);
+                md.map_err(|e| PortError::Filesystem(e.to_string()))
+            } else {
+                Err(PortError::Filesystem(format!(
+                    "no such file or directory: {path:?}"
+                )))
+            }
+        }
     }
 
     /// Fixed clock returning a deterministic instant.
@@ -419,21 +618,23 @@ mod tests {
 
     #[test]
     fn create_backup_creates_staging_and_runs_idevicebackup2() {
-        let runner = Arc::new(FakeRunner::new());
+        let fs = Arc::new(FakeFs::new());
+        let clock = Arc::new(FixedClock(std::sync::Mutex::new(1_700_000_000)));
+        let runner = Arc::new(FakeRunner::new().with_fs(fs.clone()));
         runner.with_response(
             iphone_domain::NativeTool::IdeviceBackup2,
             0,
             "backup complete",
             "",
         );
-        let fs = Arc::new(FakeFs::new());
-        let clock = Arc::new(FixedClock(std::sync::Mutex::new(1_700_000_000)));
         let adapter = BackupAdapter::new(runner.clone(), fs.clone(), clock);
 
         let device_id = DeviceId::new();
+        // Register the native UDID for this device (as the composition root would).
+        adapter.register_device_id(&device_id, "a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2");
         let backup = adapter.create_backup(&device_id).unwrap();
 
-        // Staging directory created.
+        // Staging directory created under backup_root.
         assert!(
             fs.dirs
                 .lock()
@@ -449,13 +650,21 @@ mod tests {
                 .iter()
                 .any(|(p, _)| p.file_name().unwrap() == "integrity.json")
         );
-        // idevicebackup2 invoked with backup + staging path.
+        // idevicebackup2 invoked with -u <udid> backup <staging>.
         let calls = runner.calls_for(iphone_domain::NativeTool::IdeviceBackup2);
         assert!(!calls.is_empty());
-        assert!(calls[0][0] == "backup");
-        // Backup record is Partial (staging) until journal publishes it.
-        assert_eq!(backup.state, BackupState::Partial);
-        assert!(!backup.is_restorable());
+        assert!(calls[0][0] == "-u", "first arg should be -u");
+        assert!(calls[0][1] == "a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2", "second arg should be UDID");
+        assert!(calls[0][2] == "backup", "third arg should be backup");
+        // Backup record is Verified after atomic publish.
+        // compatible_with is None here: it's filled by the Coordinator from
+        // device compatibility info, so is_restorable() is false until then.
+        assert_eq!(backup.state, BackupState::Verified);
+        assert!(!backup.is_restorable(), "not restorable until coordinator sets compatible_with");
+        assert!(backup.integrity_manifest.is_some());
+        assert!(backup.compatible_with.is_none());
+        // Path should be under backup_root, not a relative "backups/" path.
+        assert!(backup.path.starts_with(adapter.backup_root()));
     }
 
     #[test]
@@ -471,7 +680,13 @@ mod tests {
         let clock = Arc::new(FixedClock(std::sync::Mutex::new(1_700_000_000)));
         let adapter = BackupAdapter::new(runner, fs, clock);
 
-        let err = adapter.create_backup(&DeviceId::new()).unwrap_err();
+        // Register device_id so we get past UDID resolution and reach the native tool call.
+        adapter.register_device_id(&DeviceId::new(), "a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2");
+        // Use a different device_id that IS registered, so we reach the tool call.
+        let registered_id = DeviceId::new();
+        adapter.register_device_id(&registered_id, "a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2");
+
+        let err = adapter.create_backup(&registered_id).unwrap_err();
         assert!(matches!(err, PortError::NativeTool(_)));
         let msg = err.to_string();
         assert!(!msg.contains("udid") && !msg.contains("UDID"));
@@ -506,7 +721,7 @@ mod tests {
 
         // External kind, unknown state until verified.
         assert_eq!(backup.kind, BackupKind::External);
-        assert_eq!(backup.state, BackupState::Partial);
+        assert_eq!(backup.state, BackupState::Unknown);
         assert!(!backup.is_restorable());
         assert_eq!(backup.path, external_dir);
     }
@@ -525,13 +740,14 @@ mod tests {
     }
 
     #[test]
-    fn list_backups_not_implemented() {
+    fn list_backups_returns_empty_when_no_backups() {
         let runner = Arc::new(FakeRunner::new());
         let fs = Arc::new(FakeFs::new());
         let clock = Arc::new(FixedClock(std::sync::Mutex::new(1_700_000_000)));
         let adapter = BackupAdapter::new(runner, fs, clock);
 
-        let err = adapter.list_backups().unwrap_err();
-        assert!(matches!(err, PortError::NotImplemented(_)));
+        // No backup_root directories exist yet, so listing returns empty.
+        let backups = adapter.list_backups().unwrap();
+        assert!(backups.is_empty());
     }
 }
