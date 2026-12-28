@@ -421,6 +421,7 @@ pub struct DeviceSubsystem {
 }
 
 impl DeviceSubsystem {
+    #[allow(clippy::arc_with_non_send_sync)]
     pub fn new(runner: Arc<dyn ProcessRunnerPort>) -> Self {
         Self {
             adapter: Arc::new(DeviceAdapter::new(runner)),

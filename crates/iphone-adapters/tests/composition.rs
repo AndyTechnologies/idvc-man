@@ -22,6 +22,7 @@ fn paired_response() -> &'static str {
 }
 
 /// Scripted process runner for composition tests.
+#[allow(clippy::type_complexity)]
 struct FakeRunner {
     calls: Mutex<Vec<(NativeTool, Vec<String>)>>,
     responses: Mutex<HashMap<NativeTool, Result<(i32, String, String), PortError>>>,
@@ -81,6 +82,7 @@ impl ProcessRunnerPort for FakeRunner {
 }
 
 #[test]
+#[allow(clippy::arc_with_non_send_sync, clippy::type_complexity)]
 fn composition_shares_runner_between_discovery_and_info() {
     let fake = Arc::new(FakeRunner::new());
     fake.with_response(
