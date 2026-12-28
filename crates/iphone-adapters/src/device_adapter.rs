@@ -70,15 +70,18 @@ impl UdidDeviceIdRegistry {
     ///
     /// Returns an error if a registry mutex is poisoned.
     fn device_id_for(&self, udid: &str) -> Result<DeviceId, PortError> {
-        let mut map = self.map.lock().map_err(|e| {
-            PortError::NativeTool(format!("UDID registry mutex poisoned: {e}"))
-        })?;
-        let mut reverse = self.reverse.lock().map_err(|e| {
-            PortError::NativeTool(format!("UDID reverse mutex poisoned: {e}"))
-        })?;
-        let mut order = self.order.lock().map_err(|e| {
-            PortError::NativeTool(format!("UDID order mutex poisoned: {e}"))
-        })?;
+        let mut map = self
+            .map
+            .lock()
+            .map_err(|e| PortError::NativeTool(format!("UDID registry mutex poisoned: {e}")))?;
+        let mut reverse = self
+            .reverse
+            .lock()
+            .map_err(|e| PortError::NativeTool(format!("UDID reverse mutex poisoned: {e}")))?;
+        let mut order = self
+            .order
+            .lock()
+            .map_err(|e| PortError::NativeTool(format!("UDID order mutex poisoned: {e}")))?;
         if let Some(entry) = map.get(udid) {
             return Ok(entry.device_id);
         }
@@ -111,15 +114,18 @@ impl UdidDeviceIdRegistry {
     ///
     /// Returns an error if a registry mutex is poisoned.
     fn remove(&self, udid: &str) -> Result<(), PortError> {
-        let mut map = self.map.lock().map_err(|e| {
-            PortError::NativeTool(format!("UDID registry mutex poisoned: {e}"))
-        })?;
-        let mut reverse = self.reverse.lock().map_err(|e| {
-            PortError::NativeTool(format!("UDID reverse mutex poisoned: {e}"))
-        })?;
-        let mut order = self.order.lock().map_err(|e| {
-            PortError::NativeTool(format!("UDID order mutex poisoned: {e}"))
-        })?;
+        let mut map = self
+            .map
+            .lock()
+            .map_err(|e| PortError::NativeTool(format!("UDID registry mutex poisoned: {e}")))?;
+        let mut reverse = self
+            .reverse
+            .lock()
+            .map_err(|e| PortError::NativeTool(format!("UDID reverse mutex poisoned: {e}")))?;
+        let mut order = self
+            .order
+            .lock()
+            .map_err(|e| PortError::NativeTool(format!("UDID order mutex poisoned: {e}")))?;
         if let Some(entry) = map.get(udid) {
             reverse.remove(&entry.device_id);
         }
@@ -132,19 +138,19 @@ impl UdidDeviceIdRegistry {
     /// that were removed.
     ///
     /// Returns an error if a registry mutex is poisoned.
-    fn expire_older_than(
-        &self,
-        cutoff: OffsetDateTime,
-    ) -> Result<Vec<DeviceId>, PortError> {
-        let mut map = self.map.lock().map_err(|e| {
-            PortError::NativeTool(format!("UDID registry mutex poisoned: {e}"))
-        })?;
-        let mut reverse = self.reverse.lock().map_err(|e| {
-            PortError::NativeTool(format!("UDID reverse mutex poisoned: {e}"))
-        })?;
-        let mut order = self.order.lock().map_err(|e| {
-            PortError::NativeTool(format!("UDID order mutex poisoned: {e}"))
-        })?;
+    fn expire_older_than(&self, cutoff: OffsetDateTime) -> Result<Vec<DeviceId>, PortError> {
+        let mut map = self
+            .map
+            .lock()
+            .map_err(|e| PortError::NativeTool(format!("UDID registry mutex poisoned: {e}")))?;
+        let mut reverse = self
+            .reverse
+            .lock()
+            .map_err(|e| PortError::NativeTool(format!("UDID reverse mutex poisoned: {e}")))?;
+        let mut order = self
+            .order
+            .lock()
+            .map_err(|e| PortError::NativeTool(format!("UDID order mutex poisoned: {e}")))?;
 
         let mut removed = Vec::new();
         map.retain(|_udid, entry| {
@@ -167,15 +173,18 @@ impl UdidDeviceIdRegistry {
     ///
     /// Returns an error if a registry mutex is poisoned.
     fn shutdown(&self) -> Result<Vec<DeviceId>, PortError> {
-        let mut map = self.map.lock().map_err(|e| {
-            PortError::NativeTool(format!("UDID registry mutex poisoned: {e}"))
-        })?;
-        let mut reverse = self.reverse.lock().map_err(|e| {
-            PortError::NativeTool(format!("UDID reverse mutex poisoned: {e}"))
-        })?;
-        let mut order = self.order.lock().map_err(|e| {
-            PortError::NativeTool(format!("UDID order mutex poisoned: {e}"))
-        })?;
+        let mut map = self
+            .map
+            .lock()
+            .map_err(|e| PortError::NativeTool(format!("UDID registry mutex poisoned: {e}")))?;
+        let mut reverse = self
+            .reverse
+            .lock()
+            .map_err(|e| PortError::NativeTool(format!("UDID reverse mutex poisoned: {e}")))?;
+        let mut order = self
+            .order
+            .lock()
+            .map_err(|e| PortError::NativeTool(format!("UDID order mutex poisoned: {e}")))?;
 
         let removed: Vec<DeviceId> = map.values().map(|e| e.device_id).collect();
         map.clear();
@@ -232,11 +241,7 @@ impl DeviceDiscoveryPort for DeviceAdapter {
         let udids = Self::list_usb_udids(self.runner.as_ref())?;
         let mut devices = Vec::with_capacity(udids.len());
         for udid in udids {
-            match Self::identify_device_by_udid(
-                self.runner.as_ref(),
-                &self.registry,
-                &udid,
-            ) {
+            match Self::identify_device_by_udid(self.runner.as_ref(), &self.registry, &udid) {
                 Ok(device) => devices.push(device),
                 Err(e) => {
                     // A failure identifying one device must not abort the

@@ -275,14 +275,13 @@ where
         // The guard lives only inside this block: it borrows the lock
         // immutably while the native port runs, then drops (releasing the
         // lock) before the &mut self transitions below.
-        let delegate_result = match self.device_lock.with_lock(device_id, || {
-            match operation.kind {
-                OperationKind::CreateBackup => {
-                    self.backup.create_backup(&device_id).map(|_| ())
+        let delegate_result = match self
+            .device_lock
+            .with_lock(device_id, || match operation.kind {
+                OperationKind::CreateBackup => self.backup.create_backup(&device_id).map(|_| ()),
+                OperationKind::RestoreBackup => {
+                    Err(PortError::NotImplemented("backup restore not wired".into()))
                 }
-                OperationKind::RestoreBackup => Err(PortError::NotImplemented(
-                    "backup restore not wired".into(),
-                )),
                 OperationKind::DownloadFirmware => Err(PortError::NotImplemented(
                     "firmware download not wired".into(),
                 )),
@@ -292,11 +291,10 @@ where
                 OperationKind::InspectFirmware => Err(PortError::NotImplemented(
                     "firmware inspection not wired".into(),
                 )),
-                OperationKind::PairDevice => Err(PortError::NotImplemented(
-                    "pairing not wired".into(),
-                )),
-            }
-        }) {
+                OperationKind::PairDevice => {
+                    Err(PortError::NotImplemented("pairing not wired".into()))
+                }
+            }) {
             Some(r) => r,
             None => {
                 let _ = self.transition(
@@ -447,14 +445,13 @@ where
         )?;
 
         // --- Acquire device lock via RAII guard, delegate, release -----
-        let delegate_result = match self.device_lock.with_lock(device_id, || {
-            match operation.kind {
-                OperationKind::CreateBackup => {
-                    self.backup.create_backup(&device_id).map(|_| ())
+        let delegate_result = match self
+            .device_lock
+            .with_lock(device_id, || match operation.kind {
+                OperationKind::CreateBackup => self.backup.create_backup(&device_id).map(|_| ()),
+                OperationKind::RestoreBackup => {
+                    Err(PortError::NotImplemented("backup restore not wired".into()))
                 }
-                OperationKind::RestoreBackup => Err(PortError::NotImplemented(
-                    "backup restore not wired".into(),
-                )),
                 OperationKind::DownloadFirmware => Err(PortError::NotImplemented(
                     "firmware download not wired".into(),
                 )),
@@ -464,11 +461,10 @@ where
                 OperationKind::InspectFirmware => Err(PortError::NotImplemented(
                     "firmware inspection not wired".into(),
                 )),
-                OperationKind::PairDevice => Err(PortError::NotImplemented(
-                    "pairing not wired".into(),
-                )),
-            }
-        }) {
+                OperationKind::PairDevice => {
+                    Err(PortError::NotImplemented("pairing not wired".into()))
+                }
+            }) {
             Some(r) => r,
             None => {
                 let _ = self.transition(
@@ -1471,6 +1467,7 @@ mod tests {
             Some(FirmwareBuild("21A350".into())),
             DeviceState::Connected,
             PairingStatus::Paired,
+            None,
         );
         let info = FakeInfo {
             device: std::sync::Mutex::new(Some(device.clone())),

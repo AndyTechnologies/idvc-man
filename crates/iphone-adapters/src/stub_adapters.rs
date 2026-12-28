@@ -106,10 +106,7 @@ impl FileSystemPort for FilesystemAdapter {
     fn read_dir(&self, _path: &Path) -> Result<Vec<PathBuf>, PortError> {
         Err(PortError::NotImplemented("filesystem not wired".into()))
     }
-    fn symlink_metadata(
-        &self,
-        _path: &Path,
-    ) -> Result<std::fs::Metadata, PortError> {
+    fn symlink_metadata(&self, _path: &Path) -> Result<std::fs::Metadata, PortError> {
         Err(PortError::NotImplemented("filesystem not wired".into()))
     }
 }

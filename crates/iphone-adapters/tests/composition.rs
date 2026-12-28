@@ -36,13 +36,7 @@ impl FakeRunner {
         }
     }
 
-    fn with_response(
-        &self,
-        tool: NativeTool,
-        status: i32,
-        stdout: &str,
-        stderr: &str,
-    ) {
+    fn with_response(&self, tool: NativeTool, status: i32, stdout: &str, stderr: &str) {
         self.responses
             .lock()
             .unwrap()
@@ -85,12 +79,7 @@ impl ProcessRunnerPort for FakeRunner {
 #[allow(clippy::arc_with_non_send_sync, clippy::type_complexity)]
 fn composition_shares_runner_between_discovery_and_info() {
     let fake = Arc::new(FakeRunner::new());
-    fake.with_response(
-        NativeTool::IdeviceId,
-        0,
-        &format!("{UDID_A}\n"),
-        "",
-    );
+    fake.with_response(NativeTool::IdeviceId, 0, &format!("{UDID_A}\n"), "");
     fake.with_response(NativeTool::IdeviceInfo, 0, info_response(), "");
     fake.with_response(NativeTool::IdevicePair, 0, paired_response(), "");
 
@@ -121,7 +110,10 @@ fn composition_shares_runner_between_discovery_and_info() {
 
     // The runner was called by the shared subsystem.
     let idevice_id_calls = fake.calls_for(NativeTool::IdeviceId);
-    assert!(!idevice_id_calls.is_empty(), "discovery must call idevice_id -l");
+    assert!(
+        !idevice_id_calls.is_empty(),
+        "discovery must call idevice_id -l"
+    );
 
     let idevice_info_calls = fake.calls_for(NativeTool::IdeviceInfo);
     assert!(
@@ -136,12 +128,7 @@ fn composition_shares_runner_between_discovery_and_info() {
 fn composition_discovery_error_does_not_abort_whole_inventory() {
     let fake = Arc::new(FakeRunner::new());
     // idevice_id succeeds, but ideviceinfo fails for the UDID.
-    fake.with_response(
-        NativeTool::IdeviceId,
-        0,
-        &format!("{UDID_A}\n"),
-        "",
-    );
+    fake.with_response(NativeTool::IdeviceId, 0, &format!("{UDID_A}\n"), "");
     fake.with_response(NativeTool::IdeviceInfo, 1, "", "device not found");
     fake.with_response(NativeTool::IdevicePair, 0, paired_response(), "");
 
@@ -164,10 +151,7 @@ fn composition_registry_not_empty_at_startup() {
     // registry must not be passed to the coordinator.
     let mut registry = TrustedExecutableRegistry::new();
     if let Ok(canonical) = std::path::Path::new("/bin/true").canonicalize() {
-        let _ = registry.register(
-            iphone_adapters::NativeToolIdentity::IdeviceId,
-            canonical,
-        );
+        let _ = registry.register(iphone_adapters::NativeToolIdentity::IdeviceId, canonical);
     }
     let runner = ProcessRunner::new(registry);
 

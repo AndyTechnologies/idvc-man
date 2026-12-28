@@ -293,7 +293,12 @@ mod tests {
             &DeviceState::Unknown,
         ] {
             let device = Device::new(
-                None, None, None, (*state).clone(), PairingStatus::Unknown, None,
+                None,
+                None,
+                None,
+                (*state).clone(),
+                PairingStatus::Unknown,
+                None,
             );
             assert!(!device.is_usable(), "{state:?} must not be usable");
         }

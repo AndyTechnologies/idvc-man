@@ -3,16 +3,16 @@
 //! Composition root: wires adapters into use cases and presents them
 //! through GPUI. No safety logic lives here exclusively.
 
-use std::path::Path;
 use std::sync::Arc;
 
 #[cfg(feature = "udev-backend")]
 use iphone_adapters::usb_monitor::UsbMonitor;
 use iphone_adapters::{
     BackupAdapter, BackupCatalogAdapter, BackupInspectionAdapter, DestructiveApprovalAdapter,
-    DeviceSubsystem, FilesystemAdapter, FirmwareCatalogAdapter, FirmwareDownloader, HostIntegration,
-    IpswInspector, NativeToolIdentity, NetworkConsentAdapter, OperationJournalAdapter,
-    PairingAdapter, ProcessRunner, RestoreAdapter, SystemClock, TrustedExecutableRegistry,
+    DeviceSubsystem, FilesystemAdapter, FirmwareCatalogAdapter, FirmwareDownloader,
+    HostIntegration, IpswInspector, NativeToolIdentity, NetworkConsentAdapter,
+    OperationJournalAdapter, PairingAdapter, ProcessRunner, RestoreAdapter, SystemClock,
+    TrustedExecutableRegistry,
 };
 use iphone_application::coordinator::Coordinator;
 use iphone_domain::{OperationId, OperationRisk};
@@ -121,10 +121,7 @@ fn register_native_tools(registry: &mut TrustedExecutableRegistry) {
         (NativeToolIdentity::IdeviceInfo, "ideviceinfo"),
         (NativeToolIdentity::IdevicePair, "idevicepair"),
         (NativeToolIdentity::IdeviceBackup2, "idevicebackup2"),
-        (
-            NativeToolIdentity::Idevicerestore,
-            "idevicerestore",
-        ),
+        (NativeToolIdentity::Idevicerestore, "idevicerestore"),
         (
             NativeToolIdentity::IdeviceEnterRecovery,
             "ideviceenterrecovery",
@@ -136,10 +133,10 @@ fn register_native_tools(registry: &mut TrustedExecutableRegistry) {
         for dir in path_var.split(':') {
             for (identity, name) in &tools {
                 let candidate = Path::new(dir).join(name);
-                if candidate.is_file() {
-                    if let Ok(canonical) = candidate.canonicalize() {
-                        let _ = registry.register(*identity, canonical);
-                    }
+                if candidate.is_file()
+                    && let Ok(canonical) = candidate.canonicalize()
+                {
+                    let _ = registry.register(*identity, canonical);
                 }
             }
         }
