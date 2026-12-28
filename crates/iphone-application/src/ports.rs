@@ -121,9 +121,16 @@ pub trait FileSystemPort {
     fn read_bytes(&self, path: &std::path::Path) -> Result<Vec<u8>, PortError>;
     fn write_bytes(&self, path: &std::path::Path, bytes: &[u8]) -> Result<(), PortError>;
     fn create_dir_all(&self, path: &std::path::Path) -> Result<(), PortError>;
+    /// Atomically rename `from` to `to`. Both paths must be on the same
+    /// filesystem.
+    fn rename(&self, from: &std::path::Path, to: &std::path::Path) -> Result<(), PortError>;
     /// List the entries of a directory, returning their paths relative to
     /// the directory itself. Used for recursive manifest calculation.
     fn read_dir(&self, path: &std::path::Path) -> Result<Vec<std::path::PathBuf>, PortError>;
+    /// Symlink metadata without following symlinks. Used to distinguish
+    /// regular files from directories and special files during manifest
+    /// calculation.
+    fn symlink_metadata(&self, path: &std::path::Path) -> Result<std::fs::Metadata, PortError>;
 }
 
 pub trait UsbEventPort {

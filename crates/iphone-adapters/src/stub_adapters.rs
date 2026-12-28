@@ -6,7 +6,7 @@
 
 use iphone_application::ports::*;
 use iphone_domain::{Backup, Device, Firmware, OperationId, PairingStatus};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 macro_rules! stub_port {
     ($name:ident) => {
@@ -98,6 +98,18 @@ impl FileSystemPort for FilesystemAdapter {
         Err(PortError::NotImplemented("filesystem not wired".into()))
     }
     fn create_dir_all(&self, _path: &Path) -> Result<(), PortError> {
+        Err(PortError::NotImplemented("filesystem not wired".into()))
+    }
+    fn rename(&self, _from: &Path, _to: &Path) -> Result<(), PortError> {
+        Err(PortError::NotImplemented("filesystem not wired".into()))
+    }
+    fn read_dir(&self, _path: &Path) -> Result<Vec<PathBuf>, PortError> {
+        Err(PortError::NotImplemented("filesystem not wired".into()))
+    }
+    fn symlink_metadata(
+        &self,
+        _path: &Path,
+    ) -> Result<std::fs::Metadata, PortError> {
         Err(PortError::NotImplemented("filesystem not wired".into()))
     }
 }

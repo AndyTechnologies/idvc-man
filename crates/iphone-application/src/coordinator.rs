@@ -276,7 +276,26 @@ where
         // immutably while the native port runs, then drops (releasing the
         // lock) before the &mut self transitions below.
         let delegate_result = match self.device_lock.with_lock(device_id, || {
-            Self::delegate_operation(operation_id, device_id, operation.kind)
+            match operation.kind {
+                OperationKind::CreateBackup => {
+                    self.backup.create_backup(&device_id).map(|_| ())
+                }
+                OperationKind::RestoreBackup => Err(PortError::NotImplemented(
+                    "backup restore not wired".into(),
+                )),
+                OperationKind::DownloadFirmware => Err(PortError::NotImplemented(
+                    "firmware download not wired".into(),
+                )),
+                OperationKind::UpdateFirmware => Err(PortError::NotImplemented(
+                    "firmware update not wired".into(),
+                )),
+                OperationKind::InspectFirmware => Err(PortError::NotImplemented(
+                    "firmware inspection not wired".into(),
+                )),
+                OperationKind::PairDevice => Err(PortError::NotImplemented(
+                    "pairing not wired".into(),
+                )),
+            }
         }) {
             Some(r) => r,
             None => {
@@ -429,7 +448,26 @@ where
 
         // --- Acquire device lock via RAII guard, delegate, release -----
         let delegate_result = match self.device_lock.with_lock(device_id, || {
-            Self::delegate_operation(operation_id, device_id, operation.kind)
+            match operation.kind {
+                OperationKind::CreateBackup => {
+                    self.backup.create_backup(&device_id).map(|_| ())
+                }
+                OperationKind::RestoreBackup => Err(PortError::NotImplemented(
+                    "backup restore not wired".into(),
+                )),
+                OperationKind::DownloadFirmware => Err(PortError::NotImplemented(
+                    "firmware download not wired".into(),
+                )),
+                OperationKind::UpdateFirmware => Err(PortError::NotImplemented(
+                    "firmware update not wired".into(),
+                )),
+                OperationKind::InspectFirmware => Err(PortError::NotImplemented(
+                    "firmware inspection not wired".into(),
+                )),
+                OperationKind::PairDevice => Err(PortError::NotImplemented(
+                    "pairing not wired".into(),
+                )),
+            }
         }) {
             Some(r) => r,
             None => {
@@ -668,31 +706,6 @@ where
         }
     }
 
-    /// Delegate the operation to the matching port based on `kind`.
-    fn delegate_operation(
-        operation_id: OperationId,
-        device_id: DeviceId,
-        kind: OperationKind,
-    ) -> Result<(), PortError> {
-        let _ = operation_id;
-        match kind {
-            OperationKind::CreateBackup => self.backup.create_backup(&device_id).map(|_| ()),
-            OperationKind::RestoreBackup => Err(PortError::NotImplemented(
-                "backup restore not wired".into(),
-            )),
-            OperationKind::DownloadFirmware => Err(PortError::NotImplemented(
-                "firmware download not wired".into(),
-            )),
-            OperationKind::UpdateFirmware => Err(PortError::NotImplemented(
-                "firmware update not wired".into(),
-            )),
-            OperationKind::InspectFirmware => Err(PortError::NotImplemented(
-                "firmware inspection not wired".into(),
-            )),
-            OperationKind::PairDevice => Err(PortError::NotImplemented("pairing not wired".into())),
-        }
-    }
-
     /// Advance `operation_id` through the state machine and journal.
     fn transition(
         &mut self,
@@ -878,6 +891,18 @@ mod tests {
         }
         fn create_dir_all(&self, _path: &std::path::Path) -> Result<(), PortError> {
             Err(PortError::NotImplemented("mkdir".into()))
+        }
+        fn rename(&self, _from: &std::path::Path, _to: &std::path::Path) -> Result<(), PortError> {
+            Err(PortError::NotImplemented("rename".into()))
+        }
+        fn read_dir(&self, _path: &std::path::Path) -> Result<Vec<std::path::PathBuf>, PortError> {
+            Err(PortError::NotImplemented("read_dir".into()))
+        }
+        fn symlink_metadata(
+            &self,
+            _path: &std::path::Path,
+        ) -> Result<std::fs::Metadata, PortError> {
+            Err(PortError::NotImplemented("symlink_metadata".into()))
         }
     }
     impl UsbEventPort for FakePorts {
