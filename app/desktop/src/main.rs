@@ -42,6 +42,7 @@ fn main() {
             Arc::new(FilesystemAdapter),
             Arc::new(SystemClock),
         )
+        .expect("backup root must be determinable from XDG_DATA_HOME or HOME")
     };
 
     #[cfg(feature = "udev-backend")]

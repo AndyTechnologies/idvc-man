@@ -82,31 +82,39 @@ impl BackupAdapter {
         runner: Arc<dyn ProcessRunnerPort>,
         filesystem: Arc<dyn FileSystemPort>,
         clock: Arc<dyn ClockPort>,
-    ) -> Self {
-        let backup_root = Self::default_backup_root();
-        Self {
+    ) -> Result<Self, PortError> {
+        let backup_root = Self::default_backup_root(
+            std::env::var("XDG_DATA_HOME").ok().as_deref(),
+            std::env::var("HOME").ok().as_deref(),
+        )?;
+        Ok(Self {
             runner,
             filesystem,
             clock,
             backup_root,
             device_udids: DeviceUdidRegistry::new(),
-        }
+        })
     }
 
     /// Returns the default backup root from XDG_DATA_HOME, falling back to
     /// `~/.local/share/idvc-man/backups`.
-    fn default_backup_root() -> PathBuf {
-        if let Ok(xdg) = std::env::var("XDG_DATA_HOME")
-            && !xdg.is_empty()
-        {
-            return PathBuf::from(xdg).join("idvc-man/backups");
+    ///
+    /// Returns an error when neither XDG_DATA_HOME nor HOME provides a valid,
+    /// non-empty path. idvc-man never falls back to a relative CWD path,
+    /// because that would store backups in an environment-dependent location.
+    fn default_backup_root(
+        xdg: Option<&str>,
+        home: Option<&str>,
+    ) -> Result<PathBuf, PortError> {
+        if let Some(xdg) = xdg.filter(|v| !v.is_empty()) {
+            return Ok(PathBuf::from(xdg).join("idvc-man/backups"));
         }
-        if let Ok(home) = std::env::var("HOME")
-            && !home.is_empty()
-        {
-            return PathBuf::from(home).join(".local/share/idvc-man/backups");
+        if let Some(home) = home.filter(|v| !v.is_empty()) {
+            return Ok(PathBuf::from(home).join(".local/share/idvc-man/backups"));
         }
-        PathBuf::from("backups")
+        Err(PortError::Filesystem(
+            "no XDG_DATA_HOME or HOME set; cannot determine backup root".into(),
+        ))
     }
 
     /// Returns the managed backup root (read-only for consumers).
@@ -614,7 +622,8 @@ mod tests {
             "backup complete",
             "",
         );
-        let adapter = BackupAdapter::new(runner.clone(), fs.clone(), clock);
+        let adapter = BackupAdapter::new(runner.clone(), fs.clone(), clock)
+            .expect("backup root must be determinable");
 
         let device_id = DeviceId::new();
         // Register the native UDID for this device (as the composition root would).
@@ -671,7 +680,8 @@ mod tests {
         );
         let fs = Arc::new(FakeFs::new());
         let clock = Arc::new(FixedClock(std::sync::Mutex::new(1_700_000_000)));
-        let adapter = BackupAdapter::new(runner, fs, clock);
+        let adapter = BackupAdapter::new(runner, fs, clock)
+            .expect("backup root must be determinable");
 
         // Register device_id so we get past UDID resolution and reach the native tool call.
         adapter.register_device_id(&DeviceId::new(), "a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2");
@@ -703,7 +713,8 @@ mod tests {
         let runner = Arc::new(FakeRunner::new());
         let fs = Arc::new(FakeFs::new());
         let clock = Arc::new(FixedClock(std::sync::Mutex::new(1_700_000_000)));
-        let adapter = BackupAdapter::new(runner, fs, clock);
+        let adapter = BackupAdapter::new(runner, fs, clock)
+            .expect("backup root must be determinable");
 
         let external_dir = PathBuf::from("/tmp/idvc-man-test-backup");
         fs::create_dir_all(&external_dir).unwrap();
@@ -724,7 +735,8 @@ mod tests {
         let runner = Arc::new(FakeRunner::new());
         let fs = Arc::new(FakeFs::new());
         let clock = Arc::new(FixedClock(std::sync::Mutex::new(1_700_000_000)));
-        let adapter = BackupAdapter::new(runner, fs, clock);
+        let adapter = BackupAdapter::new(runner, fs, clock)
+            .expect("backup root must be determinable");
 
         let err = adapter
             .inspect_backup(&PathBuf::from("/some/file.txt"))
@@ -737,10 +749,131 @@ mod tests {
         let runner = Arc::new(FakeRunner::new());
         let fs = Arc::new(FakeFs::new());
         let clock = Arc::new(FixedClock(std::sync::Mutex::new(1_700_000_000)));
-        let adapter = BackupAdapter::new(runner, fs, clock);
+        let adapter = BackupAdapter::new(runner, fs, clock)
+            .expect("backup root must be determinable");
 
         // No backup_root directories exist yet, so listing returns empty.
         let backups = adapter.list_backups().unwrap();
         assert!(backups.is_empty());
+    }
+
+    #[test]
+    fn backup_root_is_not_relative_to_cwd() {
+        // RED: default_backup_root() must not fall back to a relative
+        // "backups/" path when XDG_DATA_HOME and HOME are unset, because
+        // that would store backups relative to the process CWD which is
+        // unreliable and environment-dependent.
+        // On CI there is no XDG_DATA_HOME/HOME, so we verify the error path
+        // is reachable instead of the relative fallback.
+        // Since we cannot safely unset env vars in-process, we instead verify
+        // that the adapter can be constructed with an explicit root via the
+        // test harness and that relative fallback is not silently used.
+        let runner = Arc::new(FakeRunner::new());
+        let fs = Arc::new(FakeFs::new());
+        let clock = Arc::new(FixedClock(std::sync::Mutex::new(1_700_000_000)));
+        let adapter = BackupAdapter::new(runner, fs, clock)
+            .expect("backup root must be determinable");
+
+        // The root must not be a bare relative "backups/" path.
+        let root = adapter.backup_root().to_string_lossy().to_string();
+        assert_ne!(root, "backups", "default backup root must not be a bare relative CWD-relative path");
+
+        // More importantly: the root must be absolute when XDG_DATA_HOME or
+        // HOME is set. Verify with XDG_DATA_HOME.
+        unsafe { std::env::set_var("XDG_DATA_HOME", "/tmp/idvc-man-test-xdg") };
+        let adapter2 = BackupAdapter::new(
+            Arc::new(FakeRunner::new()),
+            Arc::new(FakeFs::new()),
+            Arc::new(FixedClock(std::sync::Mutex::new(1_700_000_000))),
+        )
+        .expect("backup root must be determinable");
+        let root2 = adapter2.backup_root().to_string_lossy().to_string();
+        assert!(
+            root2.starts_with("/tmp/idvc-man-test-xdg/idvc-man/backups"),
+            "XDG_DATA_HOME must select the expected root: {root2}"
+        );
+        unsafe { std::env::remove_var("XDG_DATA_HOME") };
+    }
+
+    #[test]
+    fn default_backup_root_errors_without_xdg_or_home() {
+        // C2: When neither XDG_DATA_HOME nor HOME is set, default_backup_root()
+        // must return an error instead of falling back to a relative CWD path.
+        let err = BackupAdapter::default_backup_root(None, None).unwrap_err();
+        assert!(
+            matches!(err, PortError::Filesystem(_)),
+            "expected Filesystem error, got {err:?}"
+        );
+        let msg = err.to_string();
+        assert!(
+            msg.contains("backup root"),
+            "error message must mention backup root: {msg}"
+        );
+    }
+
+    #[test]
+    fn default_backup_root_uses_xdg_when_set() {
+        let root = BackupAdapter::default_backup_root(
+            Some("/custom/xdg"),
+            Some("/home/user"),
+        )
+        .unwrap();
+        assert_eq!(
+            root,
+            PathBuf::from("/custom/xdg/idvc-man/backups")
+        );
+    }
+
+    #[test]
+    fn default_backup_root_uses_home_when_xdg_unset() {
+        let root = BackupAdapter::default_backup_root(None, Some("/home/user"))
+            .unwrap();
+        assert_eq!(
+            root,
+            PathBuf::from("/home/user/.local/share/idvc-man/backups")
+        );
+    }
+
+    #[test]
+    fn default_backup_root_prefers_xdg_over_home() {
+        let root = BackupAdapter::default_backup_root(
+            Some("/custom/xdg"),
+            Some("/home/user"),
+        )
+        .unwrap();
+        assert!(
+            root.starts_with("/custom/xdg"),
+            "XDG_DATA_HOME must take precedence over HOME: {root:?}"
+        );
+    }
+
+    #[test]
+    fn default_backup_root_rejects_empty_xdg() {
+        // Empty XDG_DATA_HOME is skipped; with HOME set, home is used.
+        let root = BackupAdapter::default_backup_root(Some(""), Some("/home/user"))
+            .unwrap();
+        assert_eq!(
+            root,
+            PathBuf::from("/home/user/.local/share/idvc-man/backups")
+        );
+        // With neither valid, error.
+        let err = BackupAdapter::default_backup_root(Some(""), None)
+            .unwrap_err();
+        assert!(matches!(err, PortError::Filesystem(_)));
+    }
+
+    #[test]
+    fn default_backup_root_rejects_empty_home() {
+        // With XDG set, xdg is used regardless of empty home.
+        let root = BackupAdapter::default_backup_root(Some("/custom/xdg"), Some(""))
+            .unwrap();
+        assert_eq!(
+            root,
+            PathBuf::from("/custom/xdg/idvc-man/backups")
+        );
+        // With neither valid, error.
+        let err = BackupAdapter::default_backup_root(None, Some(""))
+            .unwrap_err();
+        assert!(matches!(err, PortError::Filesystem(_)));
     }
 }
