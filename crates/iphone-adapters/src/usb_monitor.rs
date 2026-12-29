@@ -21,7 +21,9 @@
 //! it `start()` returns `NotImplemented`.
 
 #[cfg(feature = "udev-backend")]
-use libc::{POLLERR, POLLHUP, POLLIN, POLLNVAL, close as libc_close, pipe as libc_pipe, poll, pollfd};
+use libc::{
+    POLLERR, POLLHUP, POLLIN, POLLNVAL, close as libc_close, pipe as libc_pipe, poll, pollfd,
+};
 use std::collections::HashMap;
 #[cfg(feature = "udev-backend")]
 use std::os::unix::io::AsRawFd;

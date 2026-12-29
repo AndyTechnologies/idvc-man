@@ -919,7 +919,10 @@ mod tests {
         let devices = adapter.discover_devices().unwrap();
         assert_eq!(devices.len(), 1);
         let degraded = &devices[0];
-        assert!(degraded.diagnostic.is_some(), "degraded device must have a diagnostic");
+        assert!(
+            degraded.diagnostic.is_some(),
+            "degraded device must have a diagnostic"
+        );
         assert_eq!(degraded.state, DeviceState::Connected);
 
         // The DeviceId must be registered (device_id_for returns it), so

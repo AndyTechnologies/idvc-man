@@ -3,7 +3,7 @@ Version: 0.1.0
 Section: utils
 Priority: optional
 Architecture: amd64
-Maintainer: AndyTechnologies/idvc-man <https://github.com/AndyTechnologies/idvc-man/issues>
+Maintainer: 
 Description: iPhone manager for Linux (experimental packaging spike)
  idvc-man is a native Linux desktop application for managing iPhones,
  with data safety and reliability as top priorities. This package is an
@@ -17,5 +17,5 @@ Description: iPhone manager for Linux (experimental packaging spike)
  release until the project license is determined and redistribution is
  legally verified. No established package maintainer contact exists yet;
  see https://github.com/AndyTechnologies/idvc-man/issues for contact.
-Depends: usbmuxd, libimobiledevice6, libudev1, libfontconfig1, libfreetype6, libxkbcommon0
+Depends: ${shlibs:Depends}, usbmuxd, libimobiledevice6, libudev1, libfontconfig1, libfreetype6, libxkbcommon0
 Homepage: https://github.com/AndyTechnologies/idvc-man

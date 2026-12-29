@@ -96,10 +96,14 @@ impl BackupAdapter {
     /// Returns the default backup root from XDG_DATA_HOME, falling back to
     /// `~/.local/share/idvc-man/backups`.
     fn default_backup_root() -> PathBuf {
-        if let Ok(xdg) = std::env::var("XDG_DATA_HOME") && !xdg.is_empty() {
+        if let Ok(xdg) = std::env::var("XDG_DATA_HOME")
+            && !xdg.is_empty()
+        {
             return PathBuf::from(xdg).join("idvc-man/backups");
         }
-        if let Ok(home) = std::env::var("HOME") && !home.is_empty() {
+        if let Ok(home) = std::env::var("HOME")
+            && !home.is_empty()
+        {
             return PathBuf::from(home).join(".local/share/idvc-man/backups");
         }
         PathBuf::from("backups")
