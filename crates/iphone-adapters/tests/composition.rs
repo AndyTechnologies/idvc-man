@@ -2,7 +2,9 @@
 //! DeviceDiscoveryPort and DeviceInfoPort, ProcessRunnerPort shared with
 //! the composition root, no empty registry, no duplicate DeviceAdapter instances.
 
-use iphone_adapters::{DeviceSubsystem, ProcessRunner, TrustedExecutableRegistry};
+use iphone_adapters::{
+    DeviceSubsystem, ProcessRunner, TrustedExecutableRegistry, UdidDeviceIdRegistry,
+};
 use iphone_application::ports::{
     DeviceDiscoveryPort, DeviceInfoPort, PortError, ProcessRunnerPort,
 };
@@ -88,7 +90,8 @@ fn composition_shares_runner_between_discovery_and_info() {
 
     // Discovery and Info are the same DeviceSubsystem: same Arc, same
     // registry, same runner.
-    let subsystem = DeviceSubsystem::new(runner);
+    let subsystem =
+        DeviceSubsystem::new(runner, Arc::new(UdidDeviceIdRegistry::new()));
 
     let devices = subsystem.discover_devices().unwrap();
     assert_eq!(devices.len(), 1);
@@ -133,7 +136,8 @@ fn composition_discovery_error_does_not_abort_whole_inventory() {
     fake.with_response(NativeTool::IdevicePair, 0, paired_response(), "");
 
     let runner: Arc<dyn ProcessRunnerPort> = fake.clone();
-    let subsystem = DeviceSubsystem::new(runner);
+    let subsystem =
+        DeviceSubsystem::new(runner, Arc::new(UdidDeviceIdRegistry::new()));
 
     let devices = subsystem.discover_devices().unwrap();
     // The device is still listed (it was visible on USB), but with

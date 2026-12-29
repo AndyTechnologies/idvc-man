@@ -24,7 +24,7 @@ pub mod error;
 pub mod firmware;
 pub mod operation;
 
-pub use backup::{Backup, BackupId, BackupKind, BackupState, IntegrityManifest};
+pub use backup::{Backup, BackupId, BackupKind, BackupState, FileEntry, IntegrityManifest};
 pub use consent::{ApprovalToken, ConsentGrant, ConsentScope};
 pub use device::{Device, DeviceId, DeviceState, PairingStatus, ProductType};
 pub use error::DomainError;

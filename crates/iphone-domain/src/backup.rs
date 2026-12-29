@@ -52,16 +52,34 @@ pub enum BackupState {
 }
 
 /// Local integrity information recorded at verification time.
+///
+/// Versioned and per-file so any modification (content, path, addition,
+/// removal, rename) is detectable. All hashes are SHA-256.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct IntegrityManifest {
+    /// Schema version of the manifest format.
+    pub schema_version: u32,
     /// Total size in bytes of the backup payload.
     pub total_size_bytes: u64,
     /// Number of files included in the manifest.
     pub file_count: u64,
-    /// SHA-256 of the manifest itself (self-reference for tamper detection).
+    /// Per-file hashes: relative path -> SHA-256 hex digest, sorted by path.
+    pub files: Vec<FileEntry>,
+    /// SHA-256 of the canonical manifest content (self-reference).
     pub manifest_hash: String,
     /// Timestamp when the integrity was verified.
     pub verified_at: OffsetDateTime,
+}
+
+/// A single file entry in the integrity manifest.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FileEntry {
+    /// Path relative to the backup root, with forward slashes.
+    pub path: String,
+    /// SHA-256 hex digest of the file content.
+    pub sha256: String,
+    /// File size in bytes.
+    pub size: u64,
 }
 
 /// A backup record. All fields are read-only for consumers; raw UDIDs and
@@ -173,8 +191,10 @@ mod tests {
         );
         backup.state = BackupState::Verified;
         backup.integrity_manifest = Some(IntegrityManifest {
+            schema_version: 1,
             total_size_bytes: 1024,
             file_count: 5,
+            files: vec![],
             manifest_hash: "abc".into(),
             verified_at: OffsetDateTime::now_utc(),
         });
@@ -219,8 +239,10 @@ mod tests {
         );
         backup.state = BackupState::Verified;
         backup.integrity_manifest = Some(IntegrityManifest {
+            schema_version: 1,
             total_size_bytes: 100,
             file_count: 1,
+            files: vec![],
             manifest_hash: "x".into(),
             verified_at: OffsetDateTime::now_utc(),
         });

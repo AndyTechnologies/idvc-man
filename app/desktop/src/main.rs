@@ -12,7 +12,7 @@ use iphone_adapters::{
     DeviceSubsystem, FilesystemAdapter, FirmwareCatalogAdapter, FirmwareDownloader,
     HostIntegration, IpswInspector, NativeToolIdentity, NetworkConsentAdapter,
     OperationJournalAdapter, PairingAdapter, ProcessRunner, RestoreAdapter, SystemClock,
-    TrustedExecutableRegistry,
+    TrustedExecutableRegistry, UdidDeviceIdRegistry,
 };
 use iphone_application::coordinator::Coordinator;
 use iphone_domain::{OperationId, OperationRisk};
@@ -27,20 +27,26 @@ fn main() {
     register_native_tools(&mut registry);
     let runner = ProcessRunner::new(registry);
 
+    // Shared UDID -> DeviceId registry: discovery, identification, backup
+    // and restore all agree on which DeviceId belongs to which device.
+    let udid_registry = Arc::new(UdidDeviceIdRegistry::new());
+
     // The device subsystem implements both discovery and identification
     // through a single shared DeviceAdapter: both ports share the same
     // runner, the same trusted registry, and the same UDID -> DeviceId
     // mapping.
-    let subsystem = DeviceSubsystem::new(Arc::new(runner.clone()));
+    let subsystem =
+        DeviceSubsystem::new(Arc::new(runner.clone()), Arc::clone(&udid_registry));
 
     // Backup adapter with injected runner, filesystem, and clock.
     // Created inside each cfg block so each coordinator gets its own
     // BackupAdapter (Arc<BackupAdapter> is not BackupPort).
-    let make_backup = || {
+    let make_backup = move || {
         BackupAdapter::new(
             Arc::new(runner.clone()),
             Arc::new(FilesystemAdapter),
             Arc::new(SystemClock),
+            Arc::clone(&udid_registry),
         )
         .expect("backup root must be determinable from XDG_DATA_HOME or HOME")
     };
