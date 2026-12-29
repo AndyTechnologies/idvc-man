@@ -247,16 +247,20 @@ impl DeviceDiscoveryPort for DeviceAdapter {
                     // A failure identifying one device must not abort the
                     // whole inventory. Record the diagnostic and keep the
                     // device as Connected (it was visible on USB) with
-                    // unknown product/pairing information.
-                    let _device_id = self.registry.device_id_for(&udid)?;
-                    devices.push(Device::new(
+                    // unknown product/pairing information. The DeviceId
+                    // assigned by the registry is preserved so that
+                    // identify_device() can resolve this same device later.
+                    let device_id = self.registry.device_id_for(&udid)?;
+                    let mut device = Device::new(
                         None,
                         None,
                         None,
                         DeviceState::Connected,
                         PairingStatus::Unknown,
                         Some(e.to_string()),
-                    ));
+                    );
+                    device.id = device_id;
+                    devices.push(device);
                     // Registry entry remains; do not remove on transient
                     // identification failure.
                 }
@@ -893,5 +897,71 @@ mod tests {
         // A new lookup after removal assigns a fresh DeviceId.
         let id_a2 = registry.device_id_for(UDID_A).unwrap();
         assert_ne!(id_a, id_a2);
+    }
+
+    #[test]
+    fn discover_devices_preserves_device_id_for_degraded_device() {
+        // RED/FIX: When ideviceinfo fails for a discovered device,
+        // discover_devices() must keep the DeviceId assigned by the registry
+        // (device_id_for), not generate a fresh one via Device::new().
+        // Otherwise identify_device() with that DeviceId would fail with
+        // "device not known" instead of the underlying ideviceinfo error.
+        let runner = RunnerHandle(std::sync::Arc::new(
+            FakeRunner::new()
+                .with_response(NativeTool::IdeviceId, 0, &format!("{UDID_A}\n"), "")
+                .with_error(
+                    NativeTool::IdeviceInfo,
+                    PortError::NativeTool("ideviceinfo failed".into()),
+                )
+                .with_response(NativeTool::IdevicePair, 0, paired_response(), ""),
+        ));
+        let adapter = DeviceAdapter::new(Arc::new(runner.clone()));
+        let devices = adapter.discover_devices().unwrap();
+        assert_eq!(devices.len(), 1);
+        let degraded = &devices[0];
+        assert!(degraded.diagnostic.is_some(), "degraded device must have a diagnostic");
+        assert_eq!(degraded.state, DeviceState::Connected);
+
+        // The DeviceId must be registered (device_id_for returns it), so
+        // identify_device() can at least resolve the UDID before failing on
+        // the underlying ideviceinfo error.
+        let resolved_id = adapter.registry.device_id_for(UDID_A).unwrap();
+        assert_eq!(degraded.id, resolved_id);
+
+        // identify_device() must NOT say "device not known". It may fail on
+        // the underlying tool error, but the identity must exist in the
+        // registry.
+        let identified = adapter.identify_device(&degraded.id);
+        assert!(
+            !matches!(identified, Err(PortError::DeviceNotAvailable(_))),
+            "identify_device() must resolve the degraded device's DeviceId, got {identified:?}"
+        );
+    }
+
+    #[test]
+    fn discover_devices_different_devices_keep_distinct_ids() {
+        // Two devices whose identification fails must not share DeviceIds.
+        let runner = RunnerHandle(std::sync::Arc::new(
+            FakeRunner::new()
+                .with_response(
+                    NativeTool::IdeviceId,
+                    0,
+                    &format!("{UDID_A}\n{UDID_B}\n"),
+                    "",
+                )
+                .with_error(
+                    NativeTool::IdeviceInfo,
+                    PortError::NativeTool("ideviceinfo failed".into()),
+                ),
+        ));
+        let adapter = DeviceAdapter::new(Arc::new(runner.clone()));
+        let devices = adapter.discover_devices().unwrap();
+        assert_eq!(devices.len(), 2);
+        assert_ne!(devices[0].id, devices[1].id);
+        // Both IDs must be registered.
+        let id_a = adapter.registry.device_id_for(UDID_A).unwrap();
+        let id_b = adapter.registry.device_id_for(UDID_B).unwrap();
+        assert_eq!(devices[0].id, id_a);
+        assert_eq!(devices[1].id, id_b);
     }
 }
