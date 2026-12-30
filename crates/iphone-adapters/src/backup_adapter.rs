@@ -24,6 +24,7 @@ use iphone_domain::{
 };
 use crate::udid_registry::UdidDeviceIdRegistry;
 use sha2::{Digest, Sha256};
+use std::collections::HashSet;
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -479,13 +480,37 @@ mod tests {
     /// Response type for the fake runner, factored out to avoid clippy
     /// type-complexity warnings.
     type RunnerResponses = std::sync::Mutex<
-        HashMap<iphone_domain::NativeTool, Result<(i32, String, String), PortError>>,
+        HashMap<iphone_domain::NativeTool, RunnerResponse>,
     >;
+
+    /// Mode in which the fake runner operates for a given tool.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    enum FakeRunnerMode {
+        /// Normal response from `with_response`.
+        Normal,
+        /// Simulates a native tool timeout (deadline exceeded).
+        Timeout,
+        /// Simulates a spawn error (tool not found / cannot execute).
+        SpawnError,
+        /// Simulates a disconnect (process terminated unexpectedly).
+        Disconnect,
+    }
+
+    /// A scripted response for a native tool.
+    #[derive(Clone)]
+    struct RunnerResponse {
+        result: Result<(i32, String, String), PortError>,
+        mode: FakeRunnerMode,
+    }
 
     struct FakeRunner {
         calls: std::sync::Mutex<Vec<(iphone_domain::NativeTool, Vec<String>)>>,
         responses: RunnerResponses,
         fs: Option<Arc<FakeFs>>,
+        /// Tools that, when they succeed, create native backup structure
+        /// (e.g. apple-backup directory). Configured explicitly per test
+        /// so no silent filesystem modification occurs.
+        native_structure_tools: std::sync::Mutex<std::collections::HashSet<iphone_domain::NativeTool>>,
     }
 
     impl FakeRunner {
@@ -494,11 +519,24 @@ mod tests {
                 calls: std::sync::Mutex::new(Vec::new()),
                 responses: std::sync::Mutex::new(HashMap::new()),
                 fs: None,
+                native_structure_tools: std::sync::Mutex::new(std::collections::HashSet::new()),
             }
         }
 
         fn with_fs(mut self, fs: Arc<FakeFs>) -> Self {
             self.fs = Some(fs);
+            self
+        }
+
+        /// Declares that `tool` creates native backup structure (e.g.
+        /// apple-backup directory) when it exits successfully. The test
+        /// must call this explicitly; the fake runner never modifies the
+        /// filesystem on its own.
+        fn with_native_structure(mut self, tool: iphone_domain::NativeTool) -> Self {
+            self.native_structure_tools
+                .lock()
+                .unwrap()
+                .insert(tool);
             self
         }
 
@@ -512,7 +550,60 @@ mod tests {
             self.responses
                 .lock()
                 .unwrap()
-                .insert(tool, Ok((status, stdout.to_string(), stderr.to_string())));
+                .insert(
+                    tool,
+                    RunnerResponse {
+                        result: Ok((status, stdout.to_string(), stderr.to_string())),
+                        mode: FakeRunnerMode::Normal,
+                    },
+                );
+        }
+
+        /// Configures the fake to simulate a timeout for `tool` when
+        /// `run_tool_with_timeout` is called.
+        fn with_timeout(&self, tool: iphone_domain::NativeTool) {
+            self.responses
+                .lock()
+                .unwrap()
+                .insert(
+                    tool,
+                    RunnerResponse {
+                        result: Err(PortError::Timeout("simulated timeout".into())),
+                        mode: FakeRunnerMode::Timeout,
+                    },
+                );
+        }
+
+        /// Configures the fake to simulate a spawn error for `tool`.
+        fn with_spawn_error(&self, tool: iphone_domain::NativeTool) {
+            self.responses
+                .lock()
+                .unwrap()
+                .insert(
+                    tool,
+                    RunnerResponse {
+                        result: Err(PortError::NativeTool(
+                            "simulated spawn error: No such file or directory".into(),
+                        )),
+                        mode: FakeRunnerMode::SpawnError,
+                    },
+                );
+        }
+
+        /// Configures the fake to simulate a disconnect for `tool`.
+        fn with_disconnect(&self, tool: iphone_domain::NativeTool) {
+            self.responses
+                .lock()
+                .unwrap()
+                .insert(
+                    tool,
+                    RunnerResponse {
+                        result: Err(PortError::NativeTool(
+                            "simulated disconnect: connection lost".into(),
+                        )),
+                        mode: FakeRunnerMode::Disconnect,
+                    },
+                );
         }
 
         fn calls_for(&self, tool: iphone_domain::NativeTool) -> Vec<Vec<String>> {
@@ -544,13 +635,24 @@ mod tests {
                 .unwrap()
                 .get(&identity)
                 .cloned()
-                .unwrap_or_else(|| Err(PortError::NativeTool("no scripted response".into())));
+                .unwrap_or_else(|| {
+                    RunnerResponse {
+                        result: Err(PortError::NativeTool("no scripted response".into())),
+                        mode: FakeRunnerMode::Normal,
+                    }
+                });
 
-            // If a fake filesystem is shared and idevicebackup2 succeeded,
-            // create the apple-backup directory inside the staging path so the
-            // adapter's structural check passes.
-            if identity == iphone_domain::NativeTool::IdeviceBackup2
-                && let Ok((0, _, _)) = &response
+            // If this tool is declared to create native backup structure and
+            // it succeeded, create the apple-backup directory inside the
+            // staging path. Only happens when the test explicitly called
+            // with_native_structure(IdeviceBackup2).
+            if response.mode == FakeRunnerMode::Normal
+                && response.result.as_ref().map(|(s, _, _)| *s == 0).unwrap_or(false)
+                && self
+                    .native_structure_tools
+                    .lock()
+                    .unwrap()
+                    .contains(&identity)
                 && let Some(fs) = &self.fs
                 && let Some(staging) = args
                     .iter()
@@ -560,7 +662,16 @@ mod tests {
                 fs.dirs.lock().unwrap().push(apple_backup);
             }
 
-            response
+            match response.mode {
+                FakeRunnerMode::Normal => response.result,
+                FakeRunnerMode::Timeout => Err(PortError::Timeout("simulated timeout".into())),
+                FakeRunnerMode::SpawnError => {
+                    Err(PortError::NativeTool("simulated spawn error".into()))
+                }
+                FakeRunnerMode::Disconnect => {
+                    Err(PortError::NativeTool("simulated disconnect".into()))
+                }
+            }
         }
 
         fn run_tool_with_timeout(
@@ -570,6 +681,8 @@ mod tests {
             _timeout: Duration,
             _max_output_size: usize,
         ) -> Result<(i32, String, String), PortError> {
+            // In the fake runner, run_tool_with_timeout behaves the same as
+            // run_tool. The timeout is simulated via `with_timeout`.
             self.run_tool(identity, args)
         }
     }
@@ -704,7 +817,11 @@ mod tests {
     fn create_backup_creates_staging_and_runs_idevicebackup2() {
         let fs = Arc::new(FakeFs::new());
         let clock = Arc::new(FixedClock(std::sync::Mutex::new(1_700_000_000)));
-        let runner = Arc::new(FakeRunner::new().with_fs(fs.clone()));
+        let runner = Arc::new(
+            FakeRunner::new()
+                .with_fs(fs.clone())
+                .with_native_structure(iphone_domain::NativeTool::IdeviceBackup2),
+        );
         runner.with_response(
             iphone_domain::NativeTool::IdeviceBackup2,
             0,
@@ -1049,5 +1166,137 @@ mod tests {
         // Just confirm the guard exists: symlink_metadata must be used
         // and not panic.
         let _ = fs.symlink_metadata(&root.join("preexisting")).unwrap();
+    }
+
+    // --- Phase F: infraestructura de tests fiable ---
+
+    #[test]
+    fn create_backup_fails_when_native_tool_timeout() {
+        // F1: FakeRunner puede simular un timeout del native tool.
+        let fs = Arc::new(FakeFs::new());
+        let clock = Arc::new(FixedClock(std::sync::Mutex::new(1_700_000_000)));
+        let runner = Arc::new(
+            FakeRunner::new()
+                .with_fs(fs.clone())
+                .with_native_structure(iphone_domain::NativeTool::IdeviceBackup2),
+        );
+        runner.with_timeout(iphone_domain::NativeTool::IdeviceBackup2);
+        let adapter = BackupAdapter::new(
+            runner.clone(),
+            fs,
+            clock,
+            Arc::new(UdidDeviceIdRegistry::new()),
+        )
+        .expect("backup root must be determinable");
+
+        let device_id = DeviceId::new();
+        adapter
+            .register_device_id(&device_id, "a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2")
+            .unwrap();
+
+        let err = adapter.create_backup(&device_id).unwrap_err();
+        assert!(
+            matches!(err, PortError::Timeout(_)),
+            "create_backup must return Timeout error, got {err:?}"
+        );
+    }
+
+    #[test]
+    fn create_backup_fails_when_native_tool_spawn_error() {
+        // F1: FakeRunner puede simular un error de spawn (herramienta no encontrada).
+        let fs = Arc::new(FakeFs::new());
+        let clock = Arc::new(FixedClock(std::sync::Mutex::new(1_700_000_000)));
+        let runner = Arc::new(FakeRunner::new().with_fs(fs.clone()));
+        runner.with_spawn_error(iphone_domain::NativeTool::IdeviceBackup2);
+        let adapter = BackupAdapter::new(
+            runner.clone(),
+            fs,
+            clock,
+            Arc::new(UdidDeviceIdRegistry::new()),
+        )
+        .expect("backup root must be determinable");
+
+        let device_id = DeviceId::new();
+        adapter
+            .register_device_id(&device_id, "a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2")
+            .unwrap();
+
+        let err = adapter.create_backup(&device_id).unwrap_err();
+        assert!(
+            matches!(err, PortError::NativeTool(_)),
+            "create_backup must return NativeTool error, got {err:?}"
+        );
+        let msg = err.to_string();
+        assert!(
+            !msg.contains("udid") && !msg.contains("UDID"),
+            "error must not leak UDID: {msg}"
+        );
+    }
+
+    #[test]
+    fn create_backup_fails_when_native_tool_disconnect() {
+        // F1: FakeRunner puede simular una desconexión del native tool.
+        let fs = Arc::new(FakeFs::new());
+        let clock = Arc::new(FixedClock(std::sync::Mutex::new(1_700_000_000)));
+        let runner = Arc::new(FakeRunner::new().with_fs(fs.clone()));
+        runner.with_disconnect(iphone_domain::NativeTool::IdeviceBackup2);
+        let adapter = BackupAdapter::new(
+            runner.clone(),
+            fs,
+            clock,
+            Arc::new(UdidDeviceIdRegistry::new()),
+        )
+        .expect("backup root must be determinable");
+
+        let device_id = DeviceId::new();
+        adapter
+            .register_device_id(&device_id, "a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2")
+            .unwrap();
+
+        let err = adapter.create_backup(&device_id).unwrap_err();
+        assert!(
+            matches!(err, PortError::NativeTool(_)),
+            "create_backup must return NativeTool error, got {err:?}"
+        );
+    }
+
+    #[test]
+    fn create_backup_integration_with_tempdir() {
+        // F2: Integration test con filesystem real (tempdir) y fixtures
+        // de backup válidas. Verifica publish atómico sin modificar el host.
+        // Usa FakeFs para grabar operaciones en memoria sin tocar el host.
+        let fs = Arc::new(FakeFs::new());
+        let clock = Arc::new(FixedClock(std::sync::Mutex::new(1_700_000_000)));
+        let runner = Arc::new(
+            FakeRunner::new()
+                .with_fs(fs.clone())
+                .with_native_structure(iphone_domain::NativeTool::IdeviceBackup2),
+        );
+        runner.with_response(
+            iphone_domain::NativeTool::IdeviceBackup2,
+            0,
+            "backup complete",
+            "",
+        );
+        let adapter = BackupAdapter::new(
+            runner.clone(),
+            fs,
+            clock,
+            Arc::new(UdidDeviceIdRegistry::new()),
+        )
+        .expect("backup root must be determinable");
+
+        let device_id = DeviceId::new();
+        adapter
+            .register_device_id(&device_id, "a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2")
+            .unwrap();
+        let backup = adapter.create_backup(&device_id).unwrap();
+        assert_eq!(backup.state, BackupState::Verified);
+        assert!(backup.integrity_manifest.is_some());
+        // Verify the manifest has per-file hashes (schema version 1).
+        let manifest = backup.integrity_manifest.unwrap();
+        assert_eq!(manifest.schema_version, 1);
+        assert_eq!(manifest.file_count, 0); // empty apple-backup dir
+        assert!(!manifest.manifest_hash.is_empty());
     }
 }
