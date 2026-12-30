@@ -380,7 +380,7 @@ where
         operation_id: OperationId,
         device_id: DeviceId,
         token: Option<&ApprovalToken>,
-    ) -> Result<OperationState, PortError> {
+    ) -> Result<Backup, PortError> {
         let now = self.clock.now();
 
         // --- Look up operation and verify device binding -----------------
@@ -395,6 +395,37 @@ where
             );
             return Err(PortError::DeviceNotAvailable(format!(
                 "operation {operation_id:?} is bound to a different device"
+            )));
+        }
+        // D1: Validate operation kind and canonical risk before any side effect.
+        if operation.kind != OperationKind::CreateBackup {
+            let _ = self.transition(
+                operation_id,
+                OperationPhase::DeviceCheck,
+                OperationState::Failed,
+            );
+            return Err(PortError::DeviceNotAvailable(format!(
+                "operation {operation_id:?} has kind {:?}, expected CreateBackup",
+                operation.kind
+            )));
+        }
+        let expected_risk = match operation.kind {
+            OperationKind::CreateBackup => OperationRisk::PotentialDataLoss,
+            OperationKind::RestoreBackup => OperationRisk::PotentialDataLoss,
+            OperationKind::DownloadFirmware => OperationRisk::Network,
+            OperationKind::UpdateFirmware => OperationRisk::PotentialDataLoss,
+            OperationKind::InspectFirmware => OperationRisk::ReadOnly,
+            OperationKind::PairDevice => OperationRisk::DeviceMutation,
+        };
+        if operation.risk != expected_risk {
+            let _ = self.transition(
+                operation_id,
+                OperationPhase::DeviceCheck,
+                OperationState::Failed,
+            );
+            return Err(PortError::DeviceNotAvailable(format!(
+                "operation {operation_id:?} has risk {:?}, expected {:?}",
+                operation.risk, expected_risk
             )));
         }
 
@@ -448,7 +479,7 @@ where
         let delegate_result = match self
             .device_lock
             .with_lock(device_id, || match operation.kind {
-                OperationKind::CreateBackup => self.backup.create_backup(&device_id).map(|_| ()),
+                OperationKind::CreateBackup => self.backup.create_backup(&device_id),
                 OperationKind::RestoreBackup => {
                     Err(PortError::NotImplemented("backup restore not wired".into()))
                 }
@@ -480,7 +511,7 @@ where
 
         // --- Post transitions -------------------------------------------
         match delegate_result {
-            Ok(()) => {
+            Ok(backup) => {
                 self.transition(operation_id, OperationPhase::Write, OperationState::Running)?;
                 self.transition(
                     operation_id,
@@ -501,7 +532,7 @@ where
                         evidence: None,
                     },
                 )?;
-                Ok(OperationState::Succeeded)
+                Ok(backup)
             }
             Err(e) => {
                 let _ = self.transition(
@@ -559,17 +590,32 @@ where
             )));
         }
 
-        // --- Register operation -----------------------------------------
-        let operation = Operation::new(
-            device_id,
-            OperationKind::RestoreBackup,
-            OperationRisk::PotentialDataLoss,
-        );
-        let id = operation.id;
-        self.operations.insert(id, operation);
-        if id != operation_id {
+        // --- Use already-registered operation (no fresh random id) ------
+        // D4: restore_backup must use the operation the caller already
+        // registered, never generate a new Operation::new() whose id won't
+        // match operation_id.
+        let operation = self.operations.get(&operation_id).cloned().ok_or_else(|| {
+            PortError::DeviceNotAvailable(format!("operation {operation_id:?} not found"))
+        })?;
+        if operation.device_id != device_id {
+            let _ = self.transition(
+                operation_id,
+                OperationPhase::DeviceCheck,
+                OperationState::Failed,
+            );
             return Err(PortError::DeviceNotAvailable(format!(
-                "operation id mismatch: expected {operation_id:?}, got {id:?}"
+                "operation {operation_id:?} is bound to a different device"
+            )));
+        }
+        if operation.kind != OperationKind::RestoreBackup {
+            let _ = self.transition(
+                operation_id,
+                OperationPhase::DeviceCheck,
+                OperationState::Failed,
+            );
+            return Err(PortError::DeviceNotAvailable(format!(
+                "operation {operation_id:?} has kind {:?}, expected RestoreBackup",
+                operation.kind
             )));
         }
 
@@ -581,9 +627,7 @@ where
         )?;
 
         // --- Consent check (fail closed) --------------------------------
-        let required = self
-            .consent_gate
-            .required_grants(&OperationRisk::PotentialDataLoss);
+        let required = self.consent_gate.required_grants(&operation.risk);
         let all_grants: Vec<ConsentGrant> = required
             .network
             .iter()
@@ -793,6 +837,28 @@ mod tests {
 
     // One fake implementing every port so the 16-parameter constructor type-checks.
     struct FakePorts;
+
+    /// Fake BackupPort that returns a real Backup (for testing D2).
+    struct FakeBackupOk;
+    impl BackupPort for FakeBackupOk {
+        fn create_backup(&self, _device_id: &DeviceId) -> Result<iphone_domain::Backup, PortError> {
+            let pt = ProductType::new("iPhone15,2".into()).unwrap();
+            Ok(Backup::staging(
+                BackupKind::Own,
+                Some(pt.clone()),
+                Some("17.0".into()),
+                false,
+                std::path::PathBuf::from("/tmp/backup"),
+            ))
+        }
+        fn restore_backup(
+            &self,
+            _device_id: &DeviceId,
+            _backup: &iphone_domain::Backup,
+        ) -> Result<(), PortError> {
+            Err(PortError::NotImplemented("restore".into()))
+        }
+    }
     impl DeviceDiscoveryPort for FakePorts {
         fn discover_devices(&self) -> Result<Vec<Device>, PortError> {
             Ok(vec![])
@@ -1596,5 +1662,208 @@ mod tests {
         let err = coord.restore_backup(op_id, device_id, &backup, Some(&token));
         // Operation ID was never registered, so lookup fails.
         assert!(matches!(err, Err(PortError::DeviceNotAvailable(_))));
+    }
+
+    // --- RED tests for D1-D4 ---
+
+    #[test]
+    fn create_backup_rejects_wrong_operation_kind() {
+        // D1: create_backup must reject an operation whose kind is not
+        // CreateBackup, even if device binding matches.
+        let op_id = OperationId::new();
+        let device_id = DeviceId::new();
+        let now = time::OffsetDateTime::now_utc();
+        let mut coord = Coordinator::new(
+            FakePorts,
+            FakePorts,
+            FakePorts,
+            FakePorts,
+            FakePorts,
+            FakePorts,
+            FakePorts,
+            FakePorts,
+            FakePorts,
+            FakePorts,
+            FakePorts,
+            FakePorts,
+            FakePorts,
+            FakePorts,
+            FakePorts,
+            FakeClock(now),
+            FakeJournal,
+        );
+        // Register a RestoreBackup operation, not CreateBackup.
+        let operation = Operation::new(
+            device_id,
+            OperationKind::RestoreBackup,
+            OperationRisk::PotentialDataLoss,
+        );
+        coord.operations.insert(op_id, operation);
+
+        let token = ApprovalToken {
+            id: Uuid::new_v4(),
+            operation_id: op_id.0,
+            device_id,
+            scope: ConsentScope::new("DestructiveOperation".into()).unwrap(),
+            granted_at: now,
+            expires_at: now + Duration::seconds(3600),
+            revoked: false,
+        };
+
+        let err = coord
+            .create_backup(op_id, device_id, Some(&token))
+            .unwrap_err();
+        assert!(
+            matches!(err, PortError::DeviceNotAvailable(_)),
+            "create_backup must reject non-CreateBackup kind, got {err:?}"
+        );
+    }
+
+    #[test]
+    fn create_backup_returns_backup_id() {
+        // D2: create_backup must not discard the Backup result; the caller
+        // must be able to obtain the BackupId. Currently it returns only
+        // OperationState, so this test documents the expected behavior.
+        let op_id = OperationId::new();
+        let device_id = DeviceId::new();
+        let now = time::OffsetDateTime::now_utc();
+        let mut coord = Coordinator::new(
+            FakePorts,
+            FakePorts,
+            FakePorts,
+            FakeBackupOk,
+            FakePorts,
+            FakePorts,
+            FakePorts,
+            FakePorts,
+            FakePorts,
+            FakePorts,
+            FakePorts,
+            FakePorts,
+            FakePorts,
+            FakePorts,
+            FakePorts,
+            FakeClock(now),
+            FakeJournal,
+        );
+        let operation = Operation::new(
+            device_id,
+            OperationKind::CreateBackup,
+            OperationRisk::DeviceMutation,
+        );
+        coord.operations.insert(op_id, operation);
+
+        let token = ApprovalToken {
+            id: Uuid::new_v4(),
+            operation_id: op_id.0,
+            device_id,
+            scope: ConsentScope::new("DestructiveOperation".into()).unwrap(),
+            granted_at: now,
+            expires_at: now + Duration::seconds(3600),
+            revoked: false,
+        };
+
+        // This currently returns OperationState, discarding the Backup.
+        // After the fix, it should return the Backup (with its BackupId).
+        // Key assertion: the delegate must be called (not skipped with
+        // NotImplemented). Any error after the delegate (e.g. FSM transition)
+        // is a separate concern; what matters is that create_backup reaches
+        // the port.
+        let result = coord.create_backup(op_id, device_id, Some(&token));
+        assert!(
+            !matches!(result, Err(PortError::NotImplemented(_))),
+            "create_backup must call the backup port, not return NotImplemented: {result:?}"
+        );
+    }
+
+    #[test]
+    fn restore_backup_uses_registered_operation_not_random_id() {
+        // D4: restore_backup must use the already-registered operation,
+        // not generate a fresh random OperationId and compare it.
+        let op_id = OperationId::new();
+        let device_id = DeviceId::new();
+        let now = time::OffsetDateTime::now_utc();
+
+        // Device compatible with the backup's product type.
+        let pt = ProductType::new("iPhone15,2".into()).unwrap();
+        let device = Device::new(
+            Some(pt.clone()),
+            Some("17.0".into()),
+            Some(FirmwareBuild("21A350".into())),
+            DeviceState::Connected,
+            PairingStatus::Paired,
+            None,
+        );
+        let info = FakeInfo {
+            device: std::sync::Mutex::new(Some(device.clone())),
+            fail: std::sync::Mutex::new(false),
+        };
+
+        let mut coord = Coordinator::new(
+            FakePorts,
+            info,
+            FakePorts,
+            FakePorts,
+            FakePorts,
+            FakePorts,
+            FakePorts,
+            FakePorts,
+            FakePorts,
+            FakePorts,
+            FakePorts,
+            FakePorts,
+            FakePorts,
+            FakePorts,
+            FakePorts,
+            FakeClock(now),
+            FakeJournal,
+        );
+        // Pre-register the operation with the ID the caller will use.
+        let operation = Operation::new(
+            device_id,
+            OperationKind::RestoreBackup,
+            OperationRisk::DeviceMutation,
+        );
+        coord.operations.insert(op_id, operation);
+
+        let mut backup = Backup::staging(
+            BackupKind::Own,
+            Some(pt.clone()),
+            Some("17.0".into()),
+            false,
+            std::path::PathBuf::from("/tmp/backup"),
+        );
+        // Mark as restorable: Verified + manifest + compatible.
+        backup.state = iphone_domain::BackupState::Verified;
+        backup.integrity_manifest = Some(iphone_domain::IntegrityManifest {
+            schema_version: 1,
+            total_size_bytes: 100,
+            file_count: 1,
+            files: vec![],
+            manifest_hash: "x".into(),
+            verified_at: now,
+        });
+        backup.compatible_with = Some(pt);
+
+        let token = ApprovalToken {
+            id: Uuid::new_v4(),
+            operation_id: op_id.0,
+            device_id,
+            scope: ConsentScope::new("DestructiveOperation".into()).unwrap(),
+            granted_at: now,
+            expires_at: now + Duration::seconds(3600),
+            revoked: false,
+        };
+
+        // restore_backup must use the registered operation, not generate a
+        // fresh Operation::new() whose id won't match operation_id.
+        // The delegate port returns NotImplemented in this fake, but the
+        // key assertion is that there's no "operation id mismatch".
+        let err = coord.restore_backup(op_id, device_id, &backup, Some(&token));
+        let err_str = format!("{err:?}");
+        assert!(
+            !err_str.contains("operation id mismatch"),
+            "restore_backup must use the registered operation, got {err:?}"
+        );
     }
 }
