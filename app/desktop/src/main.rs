@@ -41,7 +41,7 @@ fn main() {
     // Backup adapter with injected runner, filesystem, and clock.
     // Created inside each cfg block so each coordinator gets its own
     // BackupAdapter (Arc<BackupAdapter> is not BackupPort).
-    let make_backup = move || {
+    let make_backup = || {
         BackupAdapter::new(
             Arc::new(runner.clone()),
             Arc::new(FilesystemAdapter),
