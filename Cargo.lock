@@ -3671,7 +3671,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2 0.10.9",
- "thiserror 1.0.69",
+ "thiserror 2.0.24",
  "time",
  "udev",
  "ureq",
@@ -3684,7 +3684,7 @@ version = "0.1.0"
 dependencies = [
  "iphone-domain",
  "serde",
- "thiserror 1.0.69",
+ "thiserror 2.0.24",
  "time",
  "uuid",
 ]
@@ -3695,7 +3695,7 @@ version = "0.1.0"
 dependencies = [
  "serde",
  "serde_json",
- "thiserror 1.0.69",
+ "thiserror 2.0.24",
  "time",
  "uuid",
 ]
