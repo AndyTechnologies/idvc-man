@@ -12,7 +12,7 @@ members = [
 # Core / domain — kept free of GUI, native iOS, and OS-specific dependencies.
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-thiserror = "1"
+thiserror = "2"
 sha2 = "0.10"
 time = { version = "0.3", features = ["serde"] }
 uuid = { version = "1", features = ["v4", "serde"] }
