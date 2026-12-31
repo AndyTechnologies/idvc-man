@@ -276,7 +276,8 @@ mod tests {
             total_size_bytes: 0,
             file_count: 0,
             files: vec![],
-            manifest_hash: "0000000000000000000000000000000000000000000000000000000000000000".into(),
+            manifest_hash: "0000000000000000000000000000000000000000000000000000000000000000"
+                .into(),
             verified_at: OffsetDateTime::now_utc(),
         };
         let verified = VerifiedIntegrityManifest::verify(manifest, backup.id).unwrap();
@@ -327,7 +328,8 @@ mod tests {
             total_size_bytes: 0,
             file_count: 0,
             files: vec![],
-            manifest_hash: "0000000000000000000000000000000000000000000000000000000000000000".into(),
+            manifest_hash: "0000000000000000000000000000000000000000000000000000000000000000"
+                .into(),
             verified_at: OffsetDateTime::now_utc(),
         };
         let verified = VerifiedIntegrityManifest::verify(manifest, backup.id).unwrap();
@@ -349,7 +351,8 @@ mod tests {
             total_size_bytes: 0,
             file_count: 0,
             files: vec![],
-            manifest_hash: "0000000000000000000000000000000000000000000000000000000000000000".into(),
+            manifest_hash: "0000000000000000000000000000000000000000000000000000000000000000"
+                .into(),
             verified_at: OffsetDateTime::now_utc(),
         };
         let err = VerifiedIntegrityManifest::verify(manifest, backup_id).unwrap_err();
@@ -390,7 +393,8 @@ mod tests {
             total_size_bytes: 0,
             file_count: 0,
             files: vec![],
-            manifest_hash: "0000000000000000000000000000000000000000000000000000000000000000".into(),
+            manifest_hash: "0000000000000000000000000000000000000000000000000000000000000000"
+                .into(),
             verified_at: OffsetDateTime::now_utc(),
         };
         let err = VerifiedIntegrityManifest::verify(manifest, backup_id_b).unwrap_err();
@@ -410,7 +414,8 @@ mod tests {
             total_size_bytes: 0,
             file_count: 3,
             files: vec![],
-            manifest_hash: "0000000000000000000000000000000000000000000000000000000000000000".into(),
+            manifest_hash: "0000000000000000000000000000000000000000000000000000000000000000"
+                .into(),
             verified_at: OffsetDateTime::now_utc(),
         };
         let err = VerifiedIntegrityManifest::verify(manifest, backup_id).unwrap_err();
@@ -430,7 +435,8 @@ mod tests {
             total_size_bytes: 9999,
             file_count: 0,
             files: vec![],
-            manifest_hash: "0000000000000000000000000000000000000000000000000000000000000000".into(),
+            manifest_hash: "0000000000000000000000000000000000000000000000000000000000000000"
+                .into(),
             verified_at: OffsetDateTime::now_utc(),
         };
         let err = VerifiedIntegrityManifest::verify(manifest, backup_id).unwrap_err();
@@ -450,7 +456,8 @@ mod tests {
             total_size_bytes: 0,
             file_count: 0,
             files: vec![],
-            manifest_hash: "0000000000000000000000000000000000000000000000000000000000000000".into(),
+            manifest_hash: "0000000000000000000000000000000000000000000000000000000000000000"
+                .into(),
             verified_at: OffsetDateTime::now_utc(),
         };
         let verified = VerifiedIntegrityManifest::verify(manifest, backup_id).unwrap();

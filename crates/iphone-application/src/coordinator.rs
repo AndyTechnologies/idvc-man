@@ -1865,7 +1865,8 @@ mod tests {
             total_size_bytes: 0,
             file_count: 0,
             files: vec![],
-            manifest_hash: "0000000000000000000000000000000000000000000000000000000000000000".into(),
+            manifest_hash: "0000000000000000000000000000000000000000000000000000000000000000"
+                .into(),
             verified_at: now,
         };
         let verified =

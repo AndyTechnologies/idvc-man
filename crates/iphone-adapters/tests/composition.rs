@@ -90,8 +90,7 @@ fn composition_shares_runner_between_discovery_and_info() {
 
     // Discovery and Info are the same DeviceSubsystem: same Arc, same
     // registry, same runner.
-    let subsystem =
-        DeviceSubsystem::new(runner, Arc::new(UdidDeviceIdRegistry::new()));
+    let subsystem = DeviceSubsystem::new(runner, Arc::new(UdidDeviceIdRegistry::new()));
 
     let devices = subsystem.discover_devices().unwrap();
     assert_eq!(devices.len(), 1);
@@ -136,8 +135,7 @@ fn composition_discovery_error_does_not_abort_whole_inventory() {
     fake.with_response(NativeTool::IdevicePair, 0, paired_response(), "");
 
     let runner: Arc<dyn ProcessRunnerPort> = fake.clone();
-    let subsystem =
-        DeviceSubsystem::new(runner, Arc::new(UdidDeviceIdRegistry::new()));
+    let subsystem = DeviceSubsystem::new(runner, Arc::new(UdidDeviceIdRegistry::new()));
 
     let devices = subsystem.discover_devices().unwrap();
     // The device is still listed (it was visible on USB), but with
@@ -179,12 +177,7 @@ fn composition_discovery_and_backup_share_device_id() {
     fake.with_response(NativeTool::IdeviceId, 0, &format!("{UDID_A}\n"), "");
     fake.with_response(NativeTool::IdeviceInfo, 0, info_response(), "");
     fake.with_response(NativeTool::IdevicePair, 0, paired_response(), "");
-    fake.with_response(
-        NativeTool::IdeviceBackup2,
-        0,
-        "backup complete",
-        "",
-    );
+    fake.with_response(NativeTool::IdeviceBackup2, 0, "backup complete", "");
 
     let runner: Arc<dyn ProcessRunnerPort> = fake.clone();
     let registry = Arc::new(UdidDeviceIdRegistry::new());
@@ -200,7 +193,12 @@ fn composition_discovery_and_backup_share_device_id() {
     assert_eq!(udid, UDID_A);
 
     // Discovery of a second device must not reuse the first DeviceId.
-    fake.with_response(NativeTool::IdeviceId, 0, "b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3\n", "");
+    fake.with_response(
+        NativeTool::IdeviceId,
+        0,
+        "b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3\n",
+        "",
+    );
     let devices2 = subsystem.discover_devices().unwrap();
     assert_eq!(devices2.len(), 1);
     assert_ne!(devices2[0].id, device_id);
@@ -212,11 +210,15 @@ fn composition_discovery_and_backup_share_device_id() {
 #[test]
 fn composition_cloned_subsystem_shares_registry() {
     let registry = Arc::new(UdidDeviceIdRegistry::new());
-    let id = registry.device_id_for("a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2").unwrap();
+    let id = registry
+        .device_id_for("a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2")
+        .unwrap();
     assert_eq!(registry.len().unwrap(), 1);
     // Clone shares the same underlying registry.
     let registry2 = Arc::clone(&registry);
-    let id2 = registry2.device_id_for("a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2").unwrap();
+    let id2 = registry2
+        .device_id_for("a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2")
+        .unwrap();
     assert_eq!(id, id2);
     assert_eq!(registry.len().unwrap(), 1);
 }
@@ -244,9 +246,7 @@ fn privacy_error_does_not_leak_udid() {
 fn boundary_runner_error_no_panic_no_side_effect() {
     let registry = TrustedExecutableRegistry::new();
     let runner = ProcessRunner::new(registry);
-    let err = runner
-        .run_tool(NativeTool::IdeviceId, &[])
-        .unwrap_err();
+    let err = runner.run_tool(NativeTool::IdeviceId, &[]).unwrap_err();
     assert!(
         matches!(err, PortError::NativeTool(_)),
         "unregistered tool must return NativeTool error, got {err:?}"

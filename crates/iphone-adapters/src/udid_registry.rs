@@ -51,14 +51,12 @@ impl UdidDeviceIdRegistry {
     ///
     /// Returns an error if a registry mutex is poisoned.
     pub fn device_id_for(&self, udid: &str) -> Result<DeviceId, crate::PortError> {
-        let mut map = self
-            .map
-            .lock()
-            .map_err(|e| crate::PortError::NativeTool(format!("UDID registry mutex poisoned: {e}")))?;
-        let mut reverse = self
-            .reverse
-            .lock()
-            .map_err(|e| crate::PortError::NativeTool(format!("UDID reverse mutex poisoned: {e}")))?;
+        let mut map = self.map.lock().map_err(|e| {
+            crate::PortError::NativeTool(format!("UDID registry mutex poisoned: {e}"))
+        })?;
+        let mut reverse = self.reverse.lock().map_err(|e| {
+            crate::PortError::NativeTool(format!("UDID reverse mutex poisoned: {e}"))
+        })?;
         let mut order = self
             .order
             .lock()
@@ -90,14 +88,12 @@ impl UdidDeviceIdRegistry {
         device_id: DeviceId,
         udid: &str,
     ) -> Result<DeviceId, crate::PortError> {
-        let mut map = self
-            .map
-            .lock()
-            .map_err(|e| crate::PortError::NativeTool(format!("UDID registry mutex poisoned: {e}")))?;
-        let mut reverse = self
-            .reverse
-            .lock()
-            .map_err(|e| crate::PortError::NativeTool(format!("UDID reverse mutex poisoned: {e}")))?;
+        let mut map = self.map.lock().map_err(|e| {
+            crate::PortError::NativeTool(format!("UDID registry mutex poisoned: {e}"))
+        })?;
+        let mut reverse = self.reverse.lock().map_err(|e| {
+            crate::PortError::NativeTool(format!("UDID reverse mutex poisoned: {e}"))
+        })?;
         let mut order = self
             .order
             .lock()
@@ -135,14 +131,12 @@ impl UdidDeviceIdRegistry {
     ///
     /// Returns an error if a registry mutex is poisoned.
     pub fn remove(&self, udid: &str) -> Result<(), crate::PortError> {
-        let mut map = self
-            .map
-            .lock()
-            .map_err(|e| crate::PortError::NativeTool(format!("UDID registry mutex poisoned: {e}")))?;
-        let mut reverse = self
-            .reverse
-            .lock()
-            .map_err(|e| crate::PortError::NativeTool(format!("UDID reverse mutex poisoned: {e}")))?;
+        let mut map = self.map.lock().map_err(|e| {
+            crate::PortError::NativeTool(format!("UDID registry mutex poisoned: {e}"))
+        })?;
+        let mut reverse = self.reverse.lock().map_err(|e| {
+            crate::PortError::NativeTool(format!("UDID reverse mutex poisoned: {e}"))
+        })?;
         let mut order = self
             .order
             .lock()
@@ -163,14 +157,12 @@ impl UdidDeviceIdRegistry {
         &self,
         cutoff: OffsetDateTime,
     ) -> Result<Vec<DeviceId>, crate::PortError> {
-        let mut map = self
-            .map
-            .lock()
-            .map_err(|e| crate::PortError::NativeTool(format!("UDID registry mutex poisoned: {e}")))?;
-        let mut reverse = self
-            .reverse
-            .lock()
-            .map_err(|e| crate::PortError::NativeTool(format!("UDID reverse mutex poisoned: {e}")))?;
+        let mut map = self.map.lock().map_err(|e| {
+            crate::PortError::NativeTool(format!("UDID registry mutex poisoned: {e}"))
+        })?;
+        let mut reverse = self.reverse.lock().map_err(|e| {
+            crate::PortError::NativeTool(format!("UDID reverse mutex poisoned: {e}"))
+        })?;
         let mut order = self
             .order
             .lock()
@@ -197,14 +189,12 @@ impl UdidDeviceIdRegistry {
     ///
     /// Returns an error if a registry mutex is poisoned.
     pub fn shutdown(&self) -> Result<Vec<DeviceId>, crate::PortError> {
-        let mut map = self
-            .map
-            .lock()
-            .map_err(|e| crate::PortError::NativeTool(format!("UDID registry mutex poisoned: {e}")))?;
-        let mut reverse = self
-            .reverse
-            .lock()
-            .map_err(|e| crate::PortError::NativeTool(format!("UDID reverse mutex poisoned: {e}")))?;
+        let mut map = self.map.lock().map_err(|e| {
+            crate::PortError::NativeTool(format!("UDID registry mutex poisoned: {e}"))
+        })?;
+        let mut reverse = self.reverse.lock().map_err(|e| {
+            crate::PortError::NativeTool(format!("UDID reverse mutex poisoned: {e}"))
+        })?;
         let mut order = self
             .order
             .lock()
@@ -224,7 +214,9 @@ impl UdidDeviceIdRegistry {
         Ok(self
             .map
             .lock()
-            .map_err(|e| crate::PortError::NativeTool(format!("UDID registry mutex poisoned: {e}")))?
+            .map_err(|e| {
+                crate::PortError::NativeTool(format!("UDID registry mutex poisoned: {e}"))
+            })?
             .len())
     }
 
@@ -259,18 +251,26 @@ mod tests {
     #[test]
     fn registry_assigns_stable_device_id() {
         let registry = UdidDeviceIdRegistry::new();
-        let id_a = registry.device_id_for("a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2").unwrap();
-        let id_a2 = registry.device_id_for("a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2").unwrap();
+        let id_a = registry
+            .device_id_for("a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2")
+            .unwrap();
+        let id_a2 = registry
+            .device_id_for("a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2")
+            .unwrap();
         assert_eq!(id_a, id_a2, "same UDID must yield same DeviceId");
 
-        let id_b = registry.device_id_for("b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3").unwrap();
+        let id_b = registry
+            .device_id_for("b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3")
+            .unwrap();
         assert_ne!(id_a, id_b, "different UDIDs must yield different DeviceIds");
     }
 
     #[test]
     fn registry_udid_for_device_id() {
         let registry = UdidDeviceIdRegistry::new();
-        let id_a = registry.device_id_for("a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2").unwrap();
+        let id_a = registry
+            .device_id_for("a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2")
+            .unwrap();
         let udid = registry.udid_for(&id_a).unwrap().unwrap();
         assert_eq!(udid, "a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2");
     }
@@ -278,19 +278,29 @@ mod tests {
     #[test]
     fn registry_remove_and_readd() {
         let registry = UdidDeviceIdRegistry::new();
-        let id_a = registry.device_id_for("a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2").unwrap();
-        registry.remove("a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2").unwrap();
+        let id_a = registry
+            .device_id_for("a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2")
+            .unwrap();
+        registry
+            .remove("a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2")
+            .unwrap();
         let len_after = registry.len().unwrap();
         assert_eq!(len_after, 0);
-        let id_a2 = registry.device_id_for("a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2").unwrap();
+        let id_a2 = registry
+            .device_id_for("a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2")
+            .unwrap();
         assert_ne!(id_a, id_a2, "re-added UDID gets a fresh DeviceId");
     }
 
     #[test]
     fn registry_expire_older_than() {
         let registry = UdidDeviceIdRegistry::new();
-        let _id_a = registry.device_id_for("a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2").unwrap();
-        let _id_b = registry.device_id_for("b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3").unwrap();
+        let _id_a = registry
+            .device_id_for("a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2")
+            .unwrap();
+        let _id_b = registry
+            .device_id_for("b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3")
+            .unwrap();
 
         // Cutoff in the past: entries just created have last_seen > past, so nothing removed.
         let past = OffsetDateTime::UNIX_EPOCH;
@@ -308,7 +318,9 @@ mod tests {
     #[test]
     fn registry_shutdown_clears_all() {
         let registry = UdidDeviceIdRegistry::new();
-        registry.device_id_for("a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2").unwrap();
+        registry
+            .device_id_for("a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2")
+            .unwrap();
         let removed = registry.shutdown().unwrap();
         assert_eq!(removed.len(), 1);
         assert_eq!(registry.len().unwrap(), 0);

@@ -5,6 +5,7 @@
 
 use std::sync::Arc;
 
+use iphone_adapters::filesystem_adapter::FilesystemAdapter as RealFilesystemAdapter;
 #[cfg(feature = "udev-backend")]
 use iphone_adapters::usb_monitor::UsbMonitor;
 use iphone_adapters::{
@@ -13,7 +14,6 @@ use iphone_adapters::{
     NativeToolIdentity, NetworkConsentAdapter, OperationJournalAdapter, PairingAdapter,
     ProcessRunner, RestoreAdapter, SystemClock, TrustedExecutableRegistry, UdidDeviceIdRegistry,
 };
-use iphone_adapters::filesystem_adapter::FilesystemAdapter as RealFilesystemAdapter;
 use iphone_application::coordinator::Coordinator;
 use iphone_application::ports::{FileSystemPort, ProcessRunnerPort};
 use iphone_domain::{OperationId, OperationRisk};
@@ -36,8 +36,7 @@ fn main() {
     // through a single shared DeviceAdapter: both ports share the same
     // runner, the same trusted registry, and the same UDID -> DeviceId
     // mapping.
-    let subsystem =
-        DeviceSubsystem::new(Arc::new(runner.clone()), Arc::clone(&udid_registry));
+    let subsystem = DeviceSubsystem::new(Arc::new(runner.clone()), Arc::clone(&udid_registry));
 
     // Backup adapter factory: creates a BackupAdapter backed by a real
     // FilesystemAdapter (not the stub). The filesystem adapter shares the

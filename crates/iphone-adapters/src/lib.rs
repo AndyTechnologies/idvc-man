@@ -18,8 +18,8 @@
 
 pub mod backup_adapter;
 pub mod device_adapter;
-pub mod firmware_downloader;
 pub mod filesystem_adapter;
+pub mod firmware_downloader;
 pub mod host_integration;
 pub mod http_client;
 pub mod ipsw_inspector;
@@ -30,12 +30,12 @@ pub mod usb_monitor;
 
 pub use backup_adapter::*;
 pub use device_adapter::*;
-pub use udid_registry::UdidDeviceIdRegistry;
-pub use iphone_application::ports::PortError;
 pub use firmware_downloader::*;
 pub use host_integration::*;
 pub use http_client::*;
+pub use iphone_application::ports::PortError;
 pub use ipsw_inspector::*;
 pub use process_runner::*;
 pub use stub_adapters::*;
+pub use udid_registry::UdidDeviceIdRegistry;
 pub use usb_monitor::*;

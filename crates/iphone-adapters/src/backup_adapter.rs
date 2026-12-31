@@ -15,6 +15,7 @@
 //! restorable) and returns a typed `PortError`. Raw UDIDs never appear in
 //! paths, manifests, or error messages.
 
+use crate::udid_registry::UdidDeviceIdRegistry;
 use iphone_application::ports::{
     BackupCatalogPort, BackupInspectionPort, BackupPort, ClockPort, FileSystemPort, PortError,
     ProcessRunnerPort,
@@ -23,7 +24,6 @@ use iphone_domain::{
     Backup, BackupId, BackupKind, BackupState, DeviceId, IntegrityManifest, ProductType,
     VerifiedIntegrityManifest,
 };
-use crate::udid_registry::UdidDeviceIdRegistry;
 use serde_json;
 use sha2::{Digest, Sha256};
 use std::collections::HashSet;
@@ -64,15 +64,11 @@ impl BackupAdapter {
         // backup is unavailable and the caller gets a typed error.
         if !backup_root.exists() {
             std::fs::create_dir_all(&backup_root).map_err(|e| {
-                PortError::Filesystem(format!(
-                    "cannot create backup root {backup_root:?}: {e}"
-                ))
+                PortError::Filesystem(format!("cannot create backup root {backup_root:?}: {e}"))
             })?;
         }
         let metadata = std::fs::symlink_metadata(&backup_root).map_err(|e| {
-            PortError::Filesystem(format!(
-                "cannot stat backup root {backup_root:?}: {e}"
-            ))
+            PortError::Filesystem(format!("cannot stat backup root {backup_root:?}: {e}"))
         })?;
         if !metadata.is_dir() {
             return Err(PortError::Filesystem(format!(
@@ -223,9 +219,8 @@ impl BackupPort for BackupAdapter {
         // Wrap through VerifiedIntegrityManifest so the returned Backup only
         // carries a manifest that has passed internal validation.
         let verified_manifest =
-            iphone_domain::VerifiedIntegrityManifest::verify(manifest, backup_id).map_err(|e| {
-                PortError::Filesystem(format!("integrity manifest invalid: {e}"))
-            })?;
+            iphone_domain::VerifiedIntegrityManifest::verify(manifest, backup_id)
+                .map_err(|e| PortError::Filesystem(format!("integrity manifest invalid: {e}")))?;
 
         Ok(Backup {
             id: backup_id,
@@ -367,20 +362,15 @@ impl BackupInspectionPort for BackupAdapter {
         // integrity (apple-backup subdirectory, valid Info.plist) and return
         // a Backup record with External kind and Unknown state until hashes
         // are verified. Reject path traversal and symlinks.
-        let metadata = self
-            .filesystem
-            .symlink_metadata(path)
-            .map_err(|e| {
-                // A missing path is treated as "not a directory" for
-                // inspection purposes, not as a filesystem error.
-                if e.to_string().contains("no such file") {
-                    PortError::DeviceNotAvailable(format!(
-                        "backup path is not a directory: {path:?}"
-                    ))
-                } else {
-                    PortError::Filesystem(e.to_string())
-                }
-            })?;
+        let metadata = self.filesystem.symlink_metadata(path).map_err(|e| {
+            // A missing path is treated as "not a directory" for
+            // inspection purposes, not as a filesystem error.
+            if e.to_string().contains("no such file") {
+                PortError::DeviceNotAvailable(format!("backup path is not a directory: {path:?}"))
+            } else {
+                PortError::Filesystem(e.to_string())
+            }
+        })?;
         if !metadata.is_dir() {
             return Err(PortError::DeviceNotAvailable(format!(
                 "backup path is not a directory: {path:?}"
@@ -395,7 +385,10 @@ impl BackupInspectionPort for BackupAdapter {
         }
 
         // Reject path traversal: no `..` components.
-        if path.components().any(|c| c == std::path::Component::ParentDir) {
+        if path
+            .components()
+            .any(|c| c == std::path::Component::ParentDir)
+        {
             return Err(PortError::DeviceNotAvailable(format!(
                 "backup path contains traversal: {path:?}"
             )));
@@ -437,12 +430,8 @@ impl BackupInspectionPort for BackupAdapter {
                             if info_md.is_file() && !info_md.file_type().is_symlink() {
                                 // Verify the file looks like a real plist
                                 // (XML header or binary magic).
-                                let head = self
-                                    .filesystem
-                                    .read_chunk(&info_path, 0, 8)?;
-                                if head.starts_with(b"<?xml")
-                                    || head.starts_with(b"bplist00")
-                                {
+                                let head = self.filesystem.read_chunk(&info_path, 0, 8)?;
+                                if head.starts_with(b"<?xml") || head.starts_with(b"bplist00") {
                                     has_info_plist = true;
                                 }
                             }
@@ -507,7 +496,10 @@ impl BackupAdapter {
                     let rel = if rel_prefix.is_empty() {
                         entry.file_name().unwrap().to_string_lossy().to_string()
                     } else {
-                        format!("{rel_prefix}/{}", entry.file_name().unwrap().to_string_lossy())
+                        format!(
+                            "{rel_prefix}/{}",
+                            entry.file_name().unwrap().to_string_lossy()
+                        )
                     };
                     stack.push((entry, rel));
                 } else if metadata.is_file() {
@@ -582,9 +574,7 @@ mod tests {
     /// Scripted process runner recording every invocation.
     /// Response type for the fake runner, factored out to avoid clippy
     /// type-complexity warnings.
-    type RunnerResponses = std::sync::Mutex<
-        HashMap<iphone_domain::NativeTool, RunnerResponse>,
-    >;
+    type RunnerResponses = std::sync::Mutex<HashMap<iphone_domain::NativeTool, RunnerResponse>>;
 
     /// Mode in which the fake runner operates for a given tool.
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -613,7 +603,8 @@ mod tests {
         /// Tools that, when they succeed, create native backup structure
         /// (e.g. apple-backup directory). Configured explicitly per test
         /// so no silent filesystem modification occurs.
-        native_structure_tools: std::sync::Mutex<std::collections::HashSet<iphone_domain::NativeTool>>,
+        native_structure_tools:
+            std::sync::Mutex<std::collections::HashSet<iphone_domain::NativeTool>>,
     }
 
     impl FakeRunner {
@@ -636,10 +627,7 @@ mod tests {
         /// must call this explicitly; the fake runner never modifies the
         /// filesystem on its own.
         fn with_native_structure(self, tool: iphone_domain::NativeTool) -> Self {
-            self.native_structure_tools
-                .lock()
-                .unwrap()
-                .insert(tool);
+            self.native_structure_tools.lock().unwrap().insert(tool);
             self
         }
 
@@ -650,63 +638,51 @@ mod tests {
             stdout: &str,
             stderr: &str,
         ) {
-            self.responses
-                .lock()
-                .unwrap()
-                .insert(
-                    tool,
-                    RunnerResponse {
-                        result: Ok((status, stdout.to_string(), stderr.to_string())),
-                        mode: FakeRunnerMode::Normal,
-                    },
-                );
+            self.responses.lock().unwrap().insert(
+                tool,
+                RunnerResponse {
+                    result: Ok((status, stdout.to_string(), stderr.to_string())),
+                    mode: FakeRunnerMode::Normal,
+                },
+            );
         }
 
         /// Configures the fake to simulate a timeout for `tool` when
         /// `run_tool_with_timeout` is called.
         fn with_timeout(&self, tool: iphone_domain::NativeTool) {
-            self.responses
-                .lock()
-                .unwrap()
-                .insert(
-                    tool,
-                    RunnerResponse {
-                        result: Err(PortError::Timeout("simulated timeout".into())),
-                        mode: FakeRunnerMode::Timeout,
-                    },
-                );
+            self.responses.lock().unwrap().insert(
+                tool,
+                RunnerResponse {
+                    result: Err(PortError::Timeout("simulated timeout".into())),
+                    mode: FakeRunnerMode::Timeout,
+                },
+            );
         }
 
         /// Configures the fake to simulate a spawn error for `tool`.
         fn with_spawn_error(&self, tool: iphone_domain::NativeTool) {
-            self.responses
-                .lock()
-                .unwrap()
-                .insert(
-                    tool,
-                    RunnerResponse {
-                        result: Err(PortError::NativeTool(
-                            "simulated spawn error: No such file or directory".into(),
-                        )),
-                        mode: FakeRunnerMode::SpawnError,
-                    },
-                );
+            self.responses.lock().unwrap().insert(
+                tool,
+                RunnerResponse {
+                    result: Err(PortError::NativeTool(
+                        "simulated spawn error: No such file or directory".into(),
+                    )),
+                    mode: FakeRunnerMode::SpawnError,
+                },
+            );
         }
 
         /// Configures the fake to simulate a disconnect for `tool`.
         fn with_disconnect(&self, tool: iphone_domain::NativeTool) {
-            self.responses
-                .lock()
-                .unwrap()
-                .insert(
-                    tool,
-                    RunnerResponse {
-                        result: Err(PortError::NativeTool(
-                            "simulated disconnect: connection lost".into(),
-                        )),
-                        mode: FakeRunnerMode::Disconnect,
-                    },
-                );
+            self.responses.lock().unwrap().insert(
+                tool,
+                RunnerResponse {
+                    result: Err(PortError::NativeTool(
+                        "simulated disconnect: connection lost".into(),
+                    )),
+                    mode: FakeRunnerMode::Disconnect,
+                },
+            );
         }
 
         fn calls_for(&self, tool: iphone_domain::NativeTool) -> Vec<Vec<String>> {
@@ -738,11 +714,9 @@ mod tests {
                 .unwrap()
                 .get(&identity)
                 .cloned()
-                .unwrap_or_else(|| {
-                    RunnerResponse {
-                        result: Err(PortError::NativeTool("no scripted response".into())),
-                        mode: FakeRunnerMode::Normal,
-                    }
+                .unwrap_or_else(|| RunnerResponse {
+                    result: Err(PortError::NativeTool("no scripted response".into())),
+                    mode: FakeRunnerMode::Normal,
                 });
 
             // If this tool is declared to create native backup structure and
@@ -750,7 +724,11 @@ mod tests {
             // staging path. Only happens when the test explicitly called
             // with_native_structure(IdeviceBackup2).
             if response.mode == FakeRunnerMode::Normal
-                && response.result.as_ref().map(|(s, _, _)| *s == 0).unwrap_or(false)
+                && response
+                    .result
+                    .as_ref()
+                    .map(|(s, _, _)| *s == 0)
+                    .unwrap_or(false)
                 && self
                     .native_structure_tools
                     .lock()
@@ -1016,13 +994,8 @@ mod tests {
         );
         let fs = Arc::new(FakeFs::new());
         let clock: Arc<dyn ClockPort> = Arc::new(FixedClock(std::sync::Mutex::new(1_700_000_000)));
-        let adapter = BackupAdapter::new(
-            runner,
-            fs,
-            clock,
-            Arc::new(UdidDeviceIdRegistry::new()),
-        )
-        .expect("backup root must be determinable");
+        let adapter = BackupAdapter::new(runner, fs, clock, Arc::new(UdidDeviceIdRegistry::new()))
+            .expect("backup root must be determinable");
 
         // Register the device so we get past UDID resolution and reach the native tool call.
         let registered_id = DeviceId::new();
@@ -1064,7 +1037,8 @@ mod tests {
 
         let external_dir = PathBuf::from("/tmp/idvc-man-test-backup");
         fs.create_dir_all(&external_dir).unwrap();
-        fs.create_dir_all(&external_dir.join("apple-backup")).unwrap();
+        fs.create_dir_all(&external_dir.join("apple-backup"))
+            .unwrap();
         fs.write_bytes(
             &external_dir.join("apple-backup/Info.plist"),
             b"<?xml version=\"1.0\"?><plist></plist>",
@@ -1087,13 +1061,8 @@ mod tests {
         let runner = Arc::new(FakeRunner::new());
         let fs = Arc::new(FakeFs::new());
         let clock: Arc<dyn ClockPort> = Arc::new(FixedClock(std::sync::Mutex::new(1_700_000_000)));
-        let adapter = BackupAdapter::new(
-            runner,
-            fs,
-            clock,
-            Arc::new(UdidDeviceIdRegistry::new()),
-        )
-        .expect("backup root must be determinable");
+        let adapter = BackupAdapter::new(runner, fs, clock, Arc::new(UdidDeviceIdRegistry::new()))
+            .expect("backup root must be determinable");
 
         let err = adapter
             .inspect_backup(&PathBuf::from("/some/file.txt"))
@@ -1106,13 +1075,8 @@ mod tests {
         let runner = Arc::new(FakeRunner::new());
         let fs = Arc::new(FakeFs::new());
         let clock: Arc<dyn ClockPort> = Arc::new(FixedClock(std::sync::Mutex::new(1_700_000_000)));
-        let adapter = BackupAdapter::new(
-            runner,
-            fs,
-            clock,
-            Arc::new(UdidDeviceIdRegistry::new()),
-        )
-        .expect("backup root must be determinable");
+        let adapter = BackupAdapter::new(runner, fs, clock, Arc::new(UdidDeviceIdRegistry::new()))
+            .expect("backup root must be determinable");
 
         // No backup_root directories exist yet, so listing returns empty.
         let backups = adapter.list_backups().unwrap();
@@ -1133,17 +1097,15 @@ mod tests {
         let runner = Arc::new(FakeRunner::new());
         let fs = Arc::new(FakeFs::new());
         let clock: Arc<dyn ClockPort> = Arc::new(FixedClock(std::sync::Mutex::new(1_700_000_000)));
-        let adapter = BackupAdapter::new(
-            runner,
-            fs,
-            clock,
-            Arc::new(UdidDeviceIdRegistry::new()),
-        )
-        .expect("backup root must be determinable");
+        let adapter = BackupAdapter::new(runner, fs, clock, Arc::new(UdidDeviceIdRegistry::new()))
+            .expect("backup root must be determinable");
 
         // The root must not be a bare relative "backups/" path.
         let root = adapter.backup_root().to_string_lossy().to_string();
-        assert_ne!(root, "backups", "default backup root must not be a bare relative CWD-relative path");
+        assert_ne!(
+            root, "backups",
+            "default backup root must not be a bare relative CWD-relative path"
+        );
 
         // More importantly: the root must be absolute when XDG_DATA_HOME or
         // HOME is set. Verify with XDG_DATA_HOME.
@@ -1181,21 +1143,14 @@ mod tests {
 
     #[test]
     fn default_backup_root_uses_xdg_when_set() {
-        let root = BackupAdapter::default_backup_root(
-            Some("/custom/xdg"),
-            Some("/home/user"),
-        )
-        .unwrap();
-        assert_eq!(
-            root,
-            PathBuf::from("/custom/xdg/idvc-man/backups")
-        );
+        let root =
+            BackupAdapter::default_backup_root(Some("/custom/xdg"), Some("/home/user")).unwrap();
+        assert_eq!(root, PathBuf::from("/custom/xdg/idvc-man/backups"));
     }
 
     #[test]
     fn default_backup_root_uses_home_when_xdg_unset() {
-        let root = BackupAdapter::default_backup_root(None, Some("/home/user"))
-            .unwrap();
+        let root = BackupAdapter::default_backup_root(None, Some("/home/user")).unwrap();
         assert_eq!(
             root,
             PathBuf::from("/home/user/.local/share/idvc-man/backups")
@@ -1204,11 +1159,8 @@ mod tests {
 
     #[test]
     fn default_backup_root_prefers_xdg_over_home() {
-        let root = BackupAdapter::default_backup_root(
-            Some("/custom/xdg"),
-            Some("/home/user"),
-        )
-        .unwrap();
+        let root =
+            BackupAdapter::default_backup_root(Some("/custom/xdg"), Some("/home/user")).unwrap();
         assert!(
             root.starts_with("/custom/xdg"),
             "XDG_DATA_HOME must take precedence over HOME: {root:?}"
@@ -1218,38 +1170,30 @@ mod tests {
     #[test]
     fn default_backup_root_rejects_empty_xdg() {
         // Empty XDG_DATA_HOME is skipped; with HOME set, home is used.
-        let root = BackupAdapter::default_backup_root(Some(""), Some("/home/user"))
-            .unwrap();
+        let root = BackupAdapter::default_backup_root(Some(""), Some("/home/user")).unwrap();
         assert_eq!(
             root,
             PathBuf::from("/home/user/.local/share/idvc-man/backups")
         );
         // With neither valid, error.
-        let err = BackupAdapter::default_backup_root(Some(""), None)
-            .unwrap_err();
+        let err = BackupAdapter::default_backup_root(Some(""), None).unwrap_err();
         assert!(matches!(err, PortError::Filesystem(_)));
     }
 
     #[test]
     fn default_backup_root_rejects_empty_home() {
         // With XDG set, xdg is used regardless of empty home.
-        let root = BackupAdapter::default_backup_root(Some("/custom/xdg"), Some(""))
-            .unwrap();
-        assert_eq!(
-            root,
-            PathBuf::from("/custom/xdg/idvc-man/backups")
-        );
+        let root = BackupAdapter::default_backup_root(Some("/custom/xdg"), Some("")).unwrap();
+        assert_eq!(root, PathBuf::from("/custom/xdg/idvc-man/backups"));
         // With neither valid, error.
-        let err = BackupAdapter::default_backup_root(None, Some(""))
-            .unwrap_err();
+        let err = BackupAdapter::default_backup_root(None, Some("")).unwrap_err();
         assert!(matches!(err, PortError::Filesystem(_)));
     }
 
     #[test]
     fn default_backup_root_rejects_relative_xdg() {
         // C1: XDG_DATA_HOME must be absolute; relative paths are rejected.
-        let err = BackupAdapter::default_backup_root(Some("relative/xdg"), None)
-            .unwrap_err();
+        let err = BackupAdapter::default_backup_root(Some("relative/xdg"), None).unwrap_err();
         assert!(matches!(err, PortError::Filesystem(_)));
         let msg = err.to_string();
         assert!(msg.contains("XDG_DATA_HOME"), "unexpected message: {msg}");
@@ -1258,8 +1202,7 @@ mod tests {
     #[test]
     fn default_backup_root_rejects_relative_home() {
         // C1: HOME must be absolute; relative paths are rejected.
-        let err = BackupAdapter::default_backup_root(None, Some("relative/home"))
-            .unwrap_err();
+        let err = BackupAdapter::default_backup_root(None, Some("relative/home")).unwrap_err();
         assert!(matches!(err, PortError::Filesystem(_)));
         let msg = err.to_string();
         assert!(msg.contains("HOME"), "unexpected message: {msg}");
@@ -1475,7 +1418,8 @@ mod tests {
             total_size_bytes: 0,
             file_count: 0,
             files: vec![],
-            manifest_hash: "0000000000000000000000000000000000000000000000000000000000000000".into(),
+            manifest_hash: "0000000000000000000000000000000000000000000000000000000000000000"
+                .into(),
             verified_at: OffsetDateTime::UNIX_EPOCH,
         };
         let json = serde_json::to_string(&manifest).unwrap();
@@ -1491,7 +1435,10 @@ mod tests {
         assert_eq!(b.kind, BackupKind::Own);
         // Manifest must be rehydrated and validated.
         assert!(b.integrity_manifest.is_some());
-        assert_eq!(b.integrity_manifest.as_ref().unwrap().inner().backup_id, backup_id);
+        assert_eq!(
+            b.integrity_manifest.as_ref().unwrap().inner().backup_id,
+            backup_id
+        );
     }
 
     #[test]
@@ -1517,7 +1464,10 @@ mod tests {
 
         let backups = adapter.list_backups().unwrap();
         assert_eq!(backups.len(), 1);
-        assert_eq!(backups[0].id, BackupId(uuid::Uuid::parse_str("123e4567-e89b-12d3-a456-426614174000").unwrap()));
+        assert_eq!(
+            backups[0].id,
+            BackupId(uuid::Uuid::parse_str("123e4567-e89b-12d3-a456-426614174000").unwrap())
+        );
     }
 
     #[test]
@@ -1543,10 +1493,10 @@ mod tests {
         fs.dirs.lock().unwrap().push(external.clone());
         fs.dirs.lock().unwrap().push(apple.clone());
         // Info.plist with a valid XML plist header.
-        fs.files
-            .lock()
-            .unwrap()
-            .push((info_plist.clone(), b"<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE plist PUBLIC ...>".to_vec()));
+        fs.files.lock().unwrap().push((
+            info_plist.clone(),
+            b"<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE plist PUBLIC ...>".to_vec(),
+        ));
 
         let backup = adapter.inspect_backup(&external).unwrap();
         assert_eq!(backup.kind, BackupKind::External);
@@ -1702,16 +1652,16 @@ mod tests {
                         total_size_bytes: 0,
                         file_count: 0,
                         files: vec![],
-                        manifest_hash: "0000000000000000000000000000000000000000000000000000000000000000".into(),
+                        manifest_hash:
+                            "0000000000000000000000000000000000000000000000000000000000000000"
+                                .into(),
                         verified_at: clock.now(),
                     },
                     backup_id,
                 )
                 .unwrap(),
             ),
-            compatible_with: Some(
-                iphone_domain::ProductType::new("iPhone15,2".into()).unwrap(),
-            ),
+            compatible_with: Some(iphone_domain::ProductType::new("iPhone15,2".into()).unwrap()),
         };
 
         let err = adapter.restore_backup(&device_id, &backup).unwrap_err();
@@ -1794,7 +1744,10 @@ mod tests {
         fs.dirs.lock().unwrap().push(root.clone());
         // A symlink entry would appear in read_dir if FakeFs supported them;
         // verify list_backups skips non-directory entries.
-        fs.files.lock().unwrap().push((root.join("symlink-entry"), Vec::new()));
+        fs.files
+            .lock()
+            .unwrap()
+            .push((root.join("symlink-entry"), Vec::new()));
 
         let backups = adapter.list_backups().unwrap();
         assert!(

@@ -1,8 +1,8 @@
 //! Consent and authorization model.
 
-use crate::{BackupId, DeviceId};
 use crate::error::DomainError;
 use crate::operation::OperationRisk;
+use crate::{BackupId, DeviceId};
 use serde::{Deserialize, Serialize};
 use time::OffsetDateTime;
 use uuid::Uuid;

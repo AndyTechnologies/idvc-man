@@ -40,7 +40,9 @@ impl FilesystemAdapter {
                 "filesystem root is not a directory: {root:?}"
             )));
         }
-        Ok(Arc::new(Self { root: root.to_path_buf() }))
+        Ok(Arc::new(Self {
+            root: root.to_path_buf(),
+        }))
     }
 
     /// Resolves `rel` under `root`, rejecting traversal (`..`) and absolute
@@ -57,7 +59,10 @@ impl FilesystemAdapter {
             )));
         }
         // Reject traversal components.
-        if rel.components().any(|c| matches!(c, std::path::Component::ParentDir)) {
+        if rel
+            .components()
+            .any(|c| matches!(c, std::path::Component::ParentDir))
+        {
             return Err(PortError::Filesystem(format!(
                 "path traversal not allowed: {rel:?}"
             )));
@@ -71,10 +76,9 @@ impl FilesystemAdapter {
         let canonical = path
             .canonicalize()
             .map_err(|e| PortError::Filesystem(format!("cannot canonicalize {path:?}: {e}")))?;
-        let canonical_root = self
-            .root
-            .canonicalize()
-            .map_err(|e| PortError::Filesystem(format!("cannot canonicalize root {:?}: {e}", self.root)))?;
+        let canonical_root = self.root.canonicalize().map_err(|e| {
+            PortError::Filesystem(format!("cannot canonicalize root {:?}: {e}", self.root))
+        })?;
         if !canonical.starts_with(&canonical_root) {
             return Err(PortError::Filesystem(format!(
                 "path escapes root: {path:?}"
@@ -108,8 +112,9 @@ impl FileSystemPort for FilesystemAdapter {
     fn write_bytes(&self, path: &Path, bytes: &[u8]) -> Result<(), PortError> {
         let full = self.resolve(path)?;
         if let Some(parent) = full.parent() {
-            std::fs::create_dir_all(parent)
-                .map_err(|e| PortError::Filesystem(format!("cannot create parent {parent:?}: {e}")))?;
+            std::fs::create_dir_all(parent).map_err(|e| {
+                PortError::Filesystem(format!("cannot create parent {parent:?}: {e}"))
+            })?;
         }
         std::fs::write(&full, bytes)
             .map_err(|e| PortError::Filesystem(format!("cannot write {path:?}: {e}")))
@@ -156,12 +161,7 @@ impl FileSystemPort for FilesystemAdapter {
             .map_err(|e| PortError::Filesystem(format!("cannot stat {path:?}: {e}")))
     }
 
-    fn read_chunk(
-        &self,
-        path: &Path,
-        offset: u64,
-        size: usize,
-    ) -> Result<Vec<u8>, PortError> {
+    fn read_chunk(&self, path: &Path, offset: u64, size: usize) -> Result<Vec<u8>, PortError> {
         let full = self.resolve(path)?;
         let metadata = std::fs::symlink_metadata(&full)
             .map_err(|e| PortError::Filesystem(format!("cannot stat {path:?}: {e}")))?;
@@ -208,7 +208,9 @@ mod tests {
     fn filesystem_adapter_creates_and_reads_file() {
         let root = temp_root();
         let adapter = FilesystemAdapter::new(root.path()).unwrap();
-        adapter.write_bytes(&PathBuf::from("hello.txt"), b"world").unwrap();
+        adapter
+            .write_bytes(&PathBuf::from("hello.txt"), b"world")
+            .unwrap();
         let bytes = adapter.read_bytes(&PathBuf::from("hello.txt")).unwrap();
         assert_eq!(bytes, b"world");
     }
@@ -217,9 +219,7 @@ mod tests {
     fn filesystem_adapter_creates_dir_all() {
         let root = temp_root();
         let adapter = FilesystemAdapter::new(root.path()).unwrap();
-        adapter
-            .create_dir_all(&PathBuf::from("a/b/c"))
-            .unwrap();
+        adapter.create_dir_all(&PathBuf::from("a/b/c")).unwrap();
         assert!(root.path().join("a/b/c").is_dir());
     }
 
@@ -228,7 +228,9 @@ mod tests {
         let root = temp_root();
         let adapter = FilesystemAdapter::new(root.path()).unwrap();
         adapter.create_dir_all(&PathBuf::from("subdir")).unwrap();
-        adapter.write_bytes(&PathBuf::from("file.txt"), b"x").unwrap();
+        adapter
+            .write_bytes(&PathBuf::from("file.txt"), b"x")
+            .unwrap();
         let entries = adapter.read_dir(&PathBuf::from(".")).unwrap();
         let names: Vec<String> = entries
             .iter()
@@ -242,12 +244,16 @@ mod tests {
     fn filesystem_adapter_symlink_metadata_does_not_follow() {
         let root = temp_root();
         let adapter = FilesystemAdapter::new(root.path()).unwrap();
-        adapter.write_bytes(&PathBuf::from("real.txt"), b"x").unwrap();
+        adapter
+            .write_bytes(&PathBuf::from("real.txt"), b"x")
+            .unwrap();
         // Create a symlink pointing outside root.
         let external = root.path().join("external_target.txt");
         fs::write(&external, b"external").unwrap();
         std::os::unix::fs::symlink(&external, root.path().join("link.txt")).unwrap();
-        let md = adapter.symlink_metadata(&PathBuf::from("link.txt")).unwrap();
+        let md = adapter
+            .symlink_metadata(&PathBuf::from("link.txt"))
+            .unwrap();
         assert!(md.is_symlink());
         assert!(!md.is_file());
     }
@@ -256,7 +262,9 @@ mod tests {
     fn filesystem_adapter_rejects_absolute_path() {
         let root = temp_root();
         let adapter = FilesystemAdapter::new(root.path()).unwrap();
-        let err = adapter.read_bytes(&PathBuf::from("/etc/passwd")).unwrap_err();
+        let err = adapter
+            .read_bytes(&PathBuf::from("/etc/passwd"))
+            .unwrap_err();
         assert!(matches!(err, PortError::Filesystem(_)));
     }
 

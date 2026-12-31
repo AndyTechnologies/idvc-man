@@ -168,10 +168,7 @@ impl<T: FileSystemPort + ?Sized> FileSystemPort for Arc<T> {
     fn read_dir(&self, path: &std::path::Path) -> Result<Vec<std::path::PathBuf>, PortError> {
         (**self).read_dir(path)
     }
-    fn symlink_metadata(
-        &self,
-        path: &std::path::Path,
-    ) -> Result<std::fs::Metadata, PortError> {
+    fn symlink_metadata(&self, path: &std::path::Path) -> Result<std::fs::Metadata, PortError> {
         (**self).symlink_metadata(path)
     }
     fn read_chunk(
