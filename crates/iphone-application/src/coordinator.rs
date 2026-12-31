@@ -575,6 +575,41 @@ where
             )));
         }
 
+        // F1: Canonical risk for RestoreBackup is PotentialDataLoss.
+        let operation = self.operations.get(&operation_id).cloned().ok_or_else(|| {
+            PortError::DeviceNotAvailable(format!("operation {operation_id:?} not found"))
+        })?;
+        if operation.kind != OperationKind::RestoreBackup {
+            let _ = self.transition(
+                operation_id,
+                OperationPhase::DeviceCheck,
+                OperationState::Failed,
+            );
+            return Err(PortError::DeviceNotAvailable(format!(
+                "operation {operation_id:?} has kind {:?}, expected RestoreBackup",
+                operation.kind
+            )));
+        }
+        let expected_risk = match operation.kind {
+            OperationKind::RestoreBackup => OperationRisk::PotentialDataLoss,
+            OperationKind::CreateBackup => OperationRisk::PotentialDataLoss,
+            OperationKind::DownloadFirmware => OperationRisk::Network,
+            OperationKind::UpdateFirmware => OperationRisk::PotentialDataLoss,
+            OperationKind::InspectFirmware => OperationRisk::ReadOnly,
+            OperationKind::PairDevice => OperationRisk::DeviceMutation,
+        };
+        if operation.risk != expected_risk {
+            let _ = self.transition(
+                operation_id,
+                OperationPhase::DeviceCheck,
+                OperationState::Failed,
+            );
+            return Err(PortError::DeviceNotAvailable(format!(
+                "operation {operation_id:?} has risk {:?}, expected {:?}",
+                operation.risk, expected_risk
+            )));
+        }
+
         let device = self
             .info
             .identify_device(&device_id)
@@ -587,35 +622,6 @@ where
         if device.product_type.as_ref().map(|pt| pt.as_str()) != Some(compatible.as_str()) {
             return Err(PortError::DeviceNotAvailable(format!(
                 "backup {operation_id:?} is incompatible with device {device_id:?}"
-            )));
-        }
-
-        // --- Use already-registered operation (no fresh random id) ------
-        // D4: restore_backup must use the operation the caller already
-        // registered, never generate a new Operation::new() whose id won't
-        // match operation_id.
-        let operation = self.operations.get(&operation_id).cloned().ok_or_else(|| {
-            PortError::DeviceNotAvailable(format!("operation {operation_id:?} not found"))
-        })?;
-        if operation.device_id != device_id {
-            let _ = self.transition(
-                operation_id,
-                OperationPhase::DeviceCheck,
-                OperationState::Failed,
-            );
-            return Err(PortError::DeviceNotAvailable(format!(
-                "operation {operation_id:?} is bound to a different device"
-            )));
-        }
-        if operation.kind != OperationKind::RestoreBackup {
-            let _ = self.transition(
-                operation_id,
-                OperationPhase::DeviceCheck,
-                OperationState::Failed,
-            );
-            return Err(PortError::DeviceNotAvailable(format!(
-                "operation {operation_id:?} has kind {:?}, expected RestoreBackup",
-                operation.kind
             )));
         }
 
@@ -657,6 +663,20 @@ where
                 return Err(PortError::Network(
                     "consent required but not granted".into(),
                 ));
+            }
+            // F2: Token must be bound to the exact BackupId being restored.
+            if let Some(backup_id) = token.backup_id
+                && backup_id != backup.id
+            {
+                let _ = self.transition(
+                    operation_id,
+                    OperationPhase::DeviceCheck,
+                    OperationState::Failed,
+                );
+                return Err(PortError::DeviceNotAvailable(format!(
+                    "token is bound to backup {backup_id:?}, not {backup_id_here:?}",
+                    backup_id_here = backup.id
+                )));
             }
         }
         self.transition(
@@ -1022,6 +1042,7 @@ mod tests {
             id: Uuid::new_v4(),
             operation_id: op_id.0,
             device_id,
+            backup_id: None,
             scope: ConsentScope::new("IpswDownload".into()).unwrap(),
             granted_at: now,
             expires_at: now + expires_in,
@@ -1654,6 +1675,7 @@ mod tests {
             id: Uuid::new_v4(),
             operation_id: op_id.0,
             device_id,
+            backup_id: None,
             scope: ConsentScope::new("DestructiveOperation".into()).unwrap(),
             granted_at: now,
             expires_at: now + Duration::seconds(3600),
@@ -1704,6 +1726,7 @@ mod tests {
             id: Uuid::new_v4(),
             operation_id: op_id.0,
             device_id,
+            backup_id: None,
             scope: ConsentScope::new("DestructiveOperation".into()).unwrap(),
             granted_at: now,
             expires_at: now + Duration::seconds(3600),
@@ -1757,6 +1780,7 @@ mod tests {
             id: Uuid::new_v4(),
             operation_id: op_id.0,
             device_id,
+            backup_id: None,
             scope: ConsentScope::new("DestructiveOperation".into()).unwrap(),
             granted_at: now,
             expires_at: now + Duration::seconds(3600),
@@ -1835,20 +1859,25 @@ mod tests {
         );
         // Mark as restorable: Verified + manifest + compatible.
         backup.state = iphone_domain::BackupState::Verified;
-        backup.integrity_manifest = Some(iphone_domain::IntegrityManifest {
+        let manifest = iphone_domain::IntegrityManifest {
             schema_version: 1,
-            total_size_bytes: 100,
-            file_count: 1,
+            backup_id: backup.id,
+            total_size_bytes: 0,
+            file_count: 0,
             files: vec![],
-            manifest_hash: "x".into(),
+            manifest_hash: "0000000000000000000000000000000000000000000000000000000000000000".into(),
             verified_at: now,
-        });
+        };
+        let verified =
+            iphone_domain::VerifiedIntegrityManifest::verify(manifest, backup.id).unwrap();
+        backup.integrity_manifest = Some(verified);
         backup.compatible_with = Some(pt);
 
         let token = ApprovalToken {
             id: Uuid::new_v4(),
             operation_id: op_id.0,
             device_id,
+            backup_id: Some(backup.id),
             scope: ConsentScope::new("DestructiveOperation".into()).unwrap(),
             granted_at: now,
             expires_at: now + Duration::seconds(3600),

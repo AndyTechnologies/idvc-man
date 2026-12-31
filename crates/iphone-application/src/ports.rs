@@ -4,6 +4,7 @@
 //! raw `std::process::Output` or strings parsed inside the domain.
 
 use iphone_domain::{Device, OperationId, PairingStatus};
+use std::sync::Arc;
 use thiserror::Error;
 
 #[derive(Error, Debug, Clone, PartialEq, Eq)]
@@ -133,6 +134,54 @@ pub trait FileSystemPort {
     /// regular files from directories and special files during manifest
     /// calculation.
     fn symlink_metadata(&self, path: &std::path::Path) -> Result<std::fs::Metadata, PortError>;
+    /// Read a chunk of `size` bytes starting at `offset` from `path`.
+    /// Implementations should avoid loading the entire file into memory.
+    /// Default implementation reads the whole file and slices (safe but not
+    /// memory-bounded); override for incremental reading.
+    fn read_chunk(
+        &self,
+        path: &std::path::Path,
+        offset: u64,
+        size: usize,
+    ) -> Result<Vec<u8>, PortError> {
+        let bytes = self.read_bytes(path)?;
+        Ok(bytes
+            .get(offset as usize..(offset as usize).saturating_add(size))
+            .unwrap_or_default()
+            .to_vec())
+    }
+}
+
+impl<T: FileSystemPort + ?Sized> FileSystemPort for Arc<T> {
+    fn read_bytes(&self, path: &std::path::Path) -> Result<Vec<u8>, PortError> {
+        (**self).read_bytes(path)
+    }
+    fn write_bytes(&self, path: &std::path::Path, bytes: &[u8]) -> Result<(), PortError> {
+        (**self).write_bytes(path, bytes)
+    }
+    fn create_dir_all(&self, path: &std::path::Path) -> Result<(), PortError> {
+        (**self).create_dir_all(path)
+    }
+    fn rename(&self, from: &std::path::Path, to: &std::path::Path) -> Result<(), PortError> {
+        (**self).rename(from, to)
+    }
+    fn read_dir(&self, path: &std::path::Path) -> Result<Vec<std::path::PathBuf>, PortError> {
+        (**self).read_dir(path)
+    }
+    fn symlink_metadata(
+        &self,
+        path: &std::path::Path,
+    ) -> Result<std::fs::Metadata, PortError> {
+        (**self).symlink_metadata(path)
+    }
+    fn read_chunk(
+        &self,
+        path: &std::path::Path,
+        offset: u64,
+        size: usize,
+    ) -> Result<Vec<u8>, PortError> {
+        (**self).read_chunk(path, offset, size)
+    }
 }
 
 pub trait UsbEventPort {

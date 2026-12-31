@@ -19,6 +19,7 @@
 pub mod backup_adapter;
 pub mod device_adapter;
 pub mod firmware_downloader;
+pub mod filesystem_adapter;
 pub mod host_integration;
 pub mod http_client;
 pub mod ipsw_inspector;

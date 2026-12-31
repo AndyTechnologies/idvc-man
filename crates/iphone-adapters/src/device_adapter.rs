@@ -61,7 +61,7 @@ impl DeviceDiscoveryPort for DeviceAdapter {
         let udids = Self::list_usb_udids(self.runner.as_ref())?;
         let mut devices = Vec::with_capacity(udids.len());
         for udid in udids {
-            match Self::identify_device_by_udid(self.runner.as_ref(), &*self.registry, &udid) {
+            match Self::identify_device_by_udid(self.runner.as_ref(), &self.registry, &udid) {
                 Ok(device) => devices.push(device),
                 Err(e) => {
                     // A failure identifying one device must not abort the
@@ -100,7 +100,7 @@ impl DeviceInfoPort for DeviceAdapter {
                 )));
             }
         };
-        Self::identify_device_by_udid(self.runner.as_ref(), &*self.registry, &udid)
+        Self::identify_device_by_udid(self.runner.as_ref(), &self.registry, &udid)
     }
 }
 

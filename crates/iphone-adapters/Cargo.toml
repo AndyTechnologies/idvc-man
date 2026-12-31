@@ -29,3 +29,4 @@ udev-backend = ["dep:udev", "dep:libc"]
 plist-backend = ["dep:plist"]
 
 [dev-dependencies]
+tempfile = { workspace = true }

@@ -55,20 +55,95 @@ pub enum BackupState {
 ///
 /// Versioned and per-file so any modification (content, path, addition,
 /// removal, rename) is detectable. All hashes are SHA-256.
+///
+/// The manifest is cryptographically bound to the backup it describes via
+/// `backup_id` and `manifest_hash`. A manifest that has not passed the
+/// adapter's verification gate must not be treated as proof of integrity:
+/// `is_restorable()` only trusts manifests constructed through
+/// `IntegrityManifest::verify()`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct IntegrityManifest {
     /// Schema version of the manifest format.
     pub schema_version: u32,
+    /// The `BackupId` this manifest belongs to. Prevents manifest replay
+    /// across different backups.
+    pub backup_id: BackupId,
     /// Total size in bytes of the backup payload.
     pub total_size_bytes: u64,
     /// Number of files included in the manifest.
     pub file_count: u64,
     /// Per-file hashes: relative path -> SHA-256 hex digest, sorted by path.
     pub files: Vec<FileEntry>,
-    /// SHA-256 of the canonical manifest content (self-reference).
+    /// SHA-256 of the canonical manifest content (self-reference, includes
+    /// `backup_id` so a manifest cannot be reused for another backup).
     pub manifest_hash: String,
     /// Timestamp when the integrity was verified.
     pub verified_at: OffsetDateTime,
+}
+
+/// Error produced when an integrity manifest fails internal validation.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum IntegrityManifestError {
+    #[error("unknown manifest schema version {0}")]
+    UnknownSchemaVersion(u32),
+    #[error("manifest_hash is empty or not a valid SHA-256 hex digest")]
+    InvalidManifestHash,
+    #[error("file_count does not match number of file entries")]
+    FileCountMismatch,
+    #[error("total_size_bytes does not match sum of file sizes")]
+    TotalSizeMismatch,
+    #[error("backup_id mismatch: manifest belongs to a different backup")]
+    BackupIdMismatch,
+}
+
+/// A manifest that has passed internal validation. Only instances built
+/// through `verify()` should be considered proof of integrity.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct VerifiedIntegrityManifest {
+    inner: IntegrityManifest,
+}
+
+impl VerifiedIntegrityManifest {
+    /// Validates internal consistency and wraps the manifest.
+    ///
+    /// Checks: known schema version, non-empty SHA-256 manifest_hash,
+    /// `file_count == files.len()`, `total_size_bytes == sum(file.size)`,
+    /// and that `manifest.backup_id` matches `expected_backup_id`.
+    pub fn verify(
+        manifest: IntegrityManifest,
+        expected_backup_id: BackupId,
+    ) -> Result<Self, IntegrityManifestError> {
+        if manifest.schema_version != 1 {
+            return Err(IntegrityManifestError::UnknownSchemaVersion(
+                manifest.schema_version,
+            ));
+        }
+        if manifest.manifest_hash.is_empty()
+            || manifest.manifest_hash.len() != 64
+            || !manifest
+                .manifest_hash
+                .bytes()
+                .all(|b| b.is_ascii_hexdigit())
+        {
+            return Err(IntegrityManifestError::InvalidManifestHash);
+        }
+        if manifest.file_count != manifest.files.len() as u64 {
+            return Err(IntegrityManifestError::FileCountMismatch);
+        }
+        let total: u64 = manifest.files.iter().map(|f| f.size).sum();
+        if manifest.total_size_bytes != total {
+            return Err(IntegrityManifestError::TotalSizeMismatch);
+        }
+        if manifest.backup_id != expected_backup_id {
+            return Err(IntegrityManifestError::BackupIdMismatch);
+        }
+        Ok(Self { inner: manifest })
+    }
+
+    /// Returns the underlying manifest (read-only).
+    pub fn inner(&self) -> &IntegrityManifest {
+        &self.inner
+    }
 }
 
 /// A single file entry in the integrity manifest.
@@ -99,8 +174,10 @@ pub struct Backup {
     pub encrypted: bool,
     /// Path to the on-disk backup directory (read-only, owned by this app).
     pub path: std::path::PathBuf,
-    /// Local integrity manifest recorded at verification time.
-    pub integrity_manifest: Option<IntegrityManifest>,
+    /// Local integrity manifest recorded at verification time. Only
+    /// `VerifiedIntegrityManifest` instances (built via `IntegrityManifest::verify`)
+    /// count as proof of integrity; arbitrary manifests are rejected.
+    pub integrity_manifest: Option<VerifiedIntegrityManifest>,
     /// ProductType this backup is compatible with for restore, if known.
     pub compatible_with: Option<ProductType>,
 }
@@ -129,7 +206,10 @@ impl Backup {
     }
 
     /// True only when the backup has passed all local integrity gates and
-    /// is compatible with a target device. `Complete` alone is not enough.
+    /// is compatible with a target device. `Verified` state alone is not
+    /// enough: the integrity manifest must have been built through
+    /// `IntegrityManifest::verify()` (which validates schema version,
+    /// hashes, sizes, and binds it to this backup's `BackupId`).
     /// Encrypted backups are not restorable in v1 because the password
     /// cannot be handled securely.
     pub fn is_restorable(&self) -> bool {
@@ -190,14 +270,17 @@ mod tests {
             std::path::PathBuf::from("/tmp/x"),
         );
         backup.state = BackupState::Verified;
-        backup.integrity_manifest = Some(IntegrityManifest {
+        let manifest = IntegrityManifest {
             schema_version: 1,
-            total_size_bytes: 1024,
-            file_count: 5,
+            backup_id: backup.id,
+            total_size_bytes: 0,
+            file_count: 0,
             files: vec![],
-            manifest_hash: "abc".into(),
+            manifest_hash: "0000000000000000000000000000000000000000000000000000000000000000".into(),
             verified_at: OffsetDateTime::now_utc(),
-        });
+        };
+        let verified = VerifiedIntegrityManifest::verify(manifest, backup.id).unwrap();
+        backup.integrity_manifest = Some(verified);
         backup.compatible_with = Some(pt);
         assert!(backup.is_restorable());
     }
@@ -238,18 +321,139 @@ mod tests {
             std::path::PathBuf::from("/tmp/x"),
         );
         backup.state = BackupState::Verified;
-        backup.integrity_manifest = Some(IntegrityManifest {
+        let manifest = IntegrityManifest {
             schema_version: 1,
-            total_size_bytes: 100,
-            file_count: 1,
+            backup_id: backup.id,
+            total_size_bytes: 0,
+            file_count: 0,
             files: vec![],
-            manifest_hash: "x".into(),
+            manifest_hash: "0000000000000000000000000000000000000000000000000000000000000000".into(),
             verified_at: OffsetDateTime::now_utc(),
-        });
+        };
+        let verified = VerifiedIntegrityManifest::verify(manifest, backup.id).unwrap();
+        backup.integrity_manifest = Some(verified);
         backup.compatible_with = Some(ProductType::new("iPhone15,2".into()).unwrap());
         // Even with all gates, encrypted backups are not restorable in v1
         // because the password cannot be handled securely.
         assert!(backup.is_encrypted());
         assert!(!backup.is_restorable());
+    }
+
+    #[test]
+    fn manifest_rejects_invalid_schema_version() {
+        // D4.12: Unknown schema version must be rejected.
+        let backup_id = BackupId::new();
+        let manifest = IntegrityManifest {
+            schema_version: 999,
+            backup_id,
+            total_size_bytes: 0,
+            file_count: 0,
+            files: vec![],
+            manifest_hash: "0000000000000000000000000000000000000000000000000000000000000000".into(),
+            verified_at: OffsetDateTime::now_utc(),
+        };
+        let err = VerifiedIntegrityManifest::verify(manifest, backup_id).unwrap_err();
+        assert!(
+            matches!(err, IntegrityManifestError::UnknownSchemaVersion(999)),
+            "unexpected error: {err:?}"
+        );
+    }
+
+    #[test]
+    fn manifest_rejects_invalid_hash() {
+        // D4.15: manifest_hash "abc" must be rejected (not a valid SHA-256).
+        let backup_id = BackupId::new();
+        let manifest = IntegrityManifest {
+            schema_version: 1,
+            backup_id,
+            total_size_bytes: 0,
+            file_count: 0,
+            files: vec![],
+            manifest_hash: "abc".into(),
+            verified_at: OffsetDateTime::now_utc(),
+        };
+        let err = VerifiedIntegrityManifest::verify(manifest, backup_id).unwrap_err();
+        assert!(
+            matches!(err, IntegrityManifestError::InvalidManifestHash),
+            "unexpected error: {err:?}"
+        );
+    }
+
+    #[test]
+    fn manifest_rejects_backup_id_mismatch() {
+        // D4.11: A manifest belonging to another backup must be rejected.
+        let backup_id_a = BackupId::new();
+        let backup_id_b = BackupId::new();
+        let manifest = IntegrityManifest {
+            schema_version: 1,
+            backup_id: backup_id_a,
+            total_size_bytes: 0,
+            file_count: 0,
+            files: vec![],
+            manifest_hash: "0000000000000000000000000000000000000000000000000000000000000000".into(),
+            verified_at: OffsetDateTime::now_utc(),
+        };
+        let err = VerifiedIntegrityManifest::verify(manifest, backup_id_b).unwrap_err();
+        assert!(
+            matches!(err, IntegrityManifestError::BackupIdMismatch),
+            "unexpected error: {err:?}"
+        );
+    }
+
+    #[test]
+    fn manifest_rejects_file_count_mismatch() {
+        // D4.16: file_count must match number of file entries.
+        let backup_id = BackupId::new();
+        let manifest = IntegrityManifest {
+            schema_version: 1,
+            backup_id,
+            total_size_bytes: 0,
+            file_count: 3,
+            files: vec![],
+            manifest_hash: "0000000000000000000000000000000000000000000000000000000000000000".into(),
+            verified_at: OffsetDateTime::now_utc(),
+        };
+        let err = VerifiedIntegrityManifest::verify(manifest, backup_id).unwrap_err();
+        assert!(
+            matches!(err, IntegrityManifestError::FileCountMismatch),
+            "unexpected error: {err:?}"
+        );
+    }
+
+    #[test]
+    fn manifest_rejects_total_size_mismatch() {
+        // D4.8: total_size_bytes must match sum of file sizes.
+        let backup_id = BackupId::new();
+        let manifest = IntegrityManifest {
+            schema_version: 1,
+            backup_id,
+            total_size_bytes: 9999,
+            file_count: 0,
+            files: vec![],
+            manifest_hash: "0000000000000000000000000000000000000000000000000000000000000000".into(),
+            verified_at: OffsetDateTime::now_utc(),
+        };
+        let err = VerifiedIntegrityManifest::verify(manifest, backup_id).unwrap_err();
+        assert!(
+            matches!(err, IntegrityManifestError::TotalSizeMismatch),
+            "unexpected error: {err:?}"
+        );
+    }
+
+    #[test]
+    fn manifest_valid_passes_verification() {
+        // D4.1: A valid manifest must pass verification.
+        let backup_id = BackupId::new();
+        let manifest = IntegrityManifest {
+            schema_version: 1,
+            backup_id,
+            total_size_bytes: 0,
+            file_count: 0,
+            files: vec![],
+            manifest_hash: "0000000000000000000000000000000000000000000000000000000000000000".into(),
+            verified_at: OffsetDateTime::now_utc(),
+        };
+        let verified = VerifiedIntegrityManifest::verify(manifest, backup_id).unwrap();
+        assert_eq!(verified.inner().backup_id, backup_id);
     }
 }

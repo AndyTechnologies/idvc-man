@@ -9,12 +9,13 @@ use std::sync::Arc;
 use iphone_adapters::usb_monitor::UsbMonitor;
 use iphone_adapters::{
     BackupAdapter, BackupCatalogAdapter, BackupInspectionAdapter, DestructiveApprovalAdapter,
-    DeviceSubsystem, FilesystemAdapter, FirmwareCatalogAdapter, FirmwareDownloader,
-    HostIntegration, IpswInspector, NativeToolIdentity, NetworkConsentAdapter,
-    OperationJournalAdapter, PairingAdapter, ProcessRunner, RestoreAdapter, SystemClock,
-    TrustedExecutableRegistry, UdidDeviceIdRegistry,
+    DeviceSubsystem, FirmwareCatalogAdapter, FirmwareDownloader, HostIntegration, IpswInspector,
+    NativeToolIdentity, NetworkConsentAdapter, OperationJournalAdapter, PairingAdapter,
+    ProcessRunner, RestoreAdapter, SystemClock, TrustedExecutableRegistry, UdidDeviceIdRegistry,
 };
+use iphone_adapters::filesystem_adapter::FilesystemAdapter as RealFilesystemAdapter;
 use iphone_application::coordinator::Coordinator;
+use iphone_application::ports::{FileSystemPort, ProcessRunnerPort};
 use iphone_domain::{OperationId, OperationRisk};
 
 fn main() {
@@ -38,27 +39,41 @@ fn main() {
     let subsystem =
         DeviceSubsystem::new(Arc::new(runner.clone()), Arc::clone(&udid_registry));
 
-    // Backup adapter with injected runner, filesystem, and clock.
-    // Created inside each cfg block so each coordinator gets its own
-    // BackupAdapter (Arc<BackupAdapter> is not BackupPort).
+    // Backup adapter factory: creates a BackupAdapter backed by a real
+    // FilesystemAdapter (not the stub). The filesystem adapter shares the
+    // same backup_root as the BackupAdapter so both operate on the same
+    // managed store. Returns both the adapter and the filesystem so the
+    // coordinator can reuse the same real filesystem port.
     let make_backup = || {
-        BackupAdapter::new(
-            Arc::new(runner.clone()),
-            Arc::new(FilesystemAdapter),
+        let backup_root = BackupAdapter::default_backup_root(
+            std::env::var("XDG_DATA_HOME").ok().as_deref(),
+            std::env::var("HOME").ok().as_deref(),
+        )
+        .expect("backup root must be determinable from XDG_DATA_HOME or HOME");
+        let filesystem: Arc<dyn FileSystemPort> = Arc::new(
+            RealFilesystemAdapter::new(&backup_root)
+                .expect("backup root must be a valid directory"),
+        );
+        let runner_dyn: Arc<dyn ProcessRunnerPort> = Arc::new(runner.clone());
+        let backup = BackupAdapter::new(
+            runner_dyn,
+            filesystem.clone(),
             Arc::new(SystemClock),
             Arc::clone(&udid_registry),
         )
-        .expect("backup root must be determinable from XDG_DATA_HOME or HOME")
+        .expect("backup root must be determinable from XDG_DATA_HOME or HOME");
+        (backup, filesystem)
     };
 
     #[cfg(feature = "udev-backend")]
     {
         let usb_events = UsbMonitor::new();
+        let (backup, filesystem) = make_backup();
         let coordinator = Coordinator::new(
             subsystem.clone(),
             subsystem.clone(),
             PairingAdapter,
-            make_backup(),
+            backup,
             BackupInspectionAdapter,
             BackupCatalogAdapter,
             FirmwareCatalogAdapter,
@@ -66,7 +81,7 @@ fn main() {
             IpswInspector,
             RestoreAdapter,
             runner,
-            FilesystemAdapter,
+            filesystem,
             usb_events,
             NetworkConsentAdapter,
             DestructiveApprovalAdapter,
@@ -83,11 +98,12 @@ fn main() {
     #[cfg(not(feature = "udev-backend"))]
     {
         let usb_events = iphone_adapters::stub_adapters::UsbEventsAdapter;
+        let (backup, filesystem) = make_backup();
         let coordinator = Coordinator::new(
             subsystem.clone(),
             subsystem.clone(),
             PairingAdapter,
-            make_backup(),
+            backup,
             BackupInspectionAdapter,
             BackupCatalogAdapter,
             FirmwareCatalogAdapter,
@@ -95,7 +111,7 @@ fn main() {
             IpswInspector,
             RestoreAdapter,
             runner,
-            FilesystemAdapter,
+            filesystem,
             usb_events,
             NetworkConsentAdapter,
             DestructiveApprovalAdapter,

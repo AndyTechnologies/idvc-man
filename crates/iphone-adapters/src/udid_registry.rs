@@ -227,6 +227,13 @@ impl UdidDeviceIdRegistry {
             .map_err(|e| crate::PortError::NativeTool(format!("UDID registry mutex poisoned: {e}")))?
             .len())
     }
+
+    /// Returns `true` if the registry has no entries.
+    ///
+    /// Returns an error if a registry mutex is poisoned.
+    pub fn is_empty(&self) -> Result<bool, crate::PortError> {
+        self.len().map(|l| l == 0)
+    }
 }
 
 impl Default for UdidDeviceIdRegistry {
@@ -282,8 +289,8 @@ mod tests {
     #[test]
     fn registry_expire_older_than() {
         let registry = UdidDeviceIdRegistry::new();
-        let id_a = registry.device_id_for("a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2").unwrap();
-        let id_b = registry.device_id_for("b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3").unwrap();
+        let _id_a = registry.device_id_for("a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2").unwrap();
+        let _id_b = registry.device_id_for("b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3").unwrap();
 
         // Cutoff in the past: entries just created have last_seen > past, so nothing removed.
         let past = OffsetDateTime::UNIX_EPOCH;

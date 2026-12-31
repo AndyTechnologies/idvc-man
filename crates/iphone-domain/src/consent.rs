@@ -1,6 +1,6 @@
 //! Consent and authorization model.
 
-use crate::DeviceId;
+use crate::{BackupId, DeviceId};
 use crate::error::DomainError;
 use crate::operation::OperationRisk;
 use serde::{Deserialize, Serialize};
@@ -113,6 +113,10 @@ pub struct ApprovalToken {
     pub id: Uuid,
     pub operation_id: Uuid,
     pub device_id: DeviceId,
+    /// The exact `BackupId` this token authorizes. When `Some`, the token
+    /// only authorizes restore of that specific backup. Prevents restoring
+    /// a different backup with a token issued for another one (F2).
+    pub backup_id: Option<BackupId>,
     pub scope: ConsentScope,
     pub granted_at: OffsetDateTime,
     pub expires_at: OffsetDateTime,
@@ -136,6 +140,7 @@ mod tests {
             id: Uuid::new_v4(),
             operation_id: Uuid::new_v4(),
             device_id: DeviceId::new(),
+            backup_id: None,
             scope: ConsentScope::new("IpswDownload".into()).unwrap(),
             granted_at: now,
             expires_at: now + expires_in,
