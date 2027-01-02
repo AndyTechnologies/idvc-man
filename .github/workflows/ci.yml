@@ -2,9 +2,16 @@ name: CI
 
 on:
   push:
-    branches: [main]
+    branches:
+      - main
+      - 'feat/**'
+      - 'fix/**'
   pull_request:
-    branches: [main]
+    branches:
+      - main
+      - 'feat/**'
+      - 'fix/**'
+  workflow_dispatch:
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
@@ -107,7 +114,17 @@ jobs:
       - name: Stage binary into deb directory
         run: mkdir -p packaging/deb/usr/bin && cp target/release/idvc-man packaging/deb/usr/bin/
       - name: Compute ELF shared library dependencies
-        run: dpkg-shlibdeps packaging/deb/usr/bin/idvc-man
+        run: |
+          # Build a minimal Debian source context following the standard
+          # directory layout expected by dpkg-shlibdeps and dpkg-gencontrol.
+          # dpkg-gencontrol writes the binary control file under
+          # debian/<package>/DEBIAN/control; we then copy it to the
+          # packaging/deb/DEBIAN/ directory used by dpkg-deb.
+          rm -rf packaging/deb/debian/idvc-man
+          mkdir -p packaging/deb/debian/idvc-man/DEBIAN
+          (cd packaging/deb && dpkg-shlibdeps -O debian/../usr/bin/idvc-man > debian/substvars)
+          (cd packaging/deb && dpkg-gencontrol)
+          cp packaging/deb/debian/idvc-man/DEBIAN/control packaging/deb/DEBIAN/control
       - name: Build .deb (dpkg-deb)
         run: fakeroot dpkg-deb --build packaging/deb idvc-man_0.1.0_amd64.deb
       - name: Verify .deb metadata and contents
@@ -126,8 +143,14 @@ jobs:
           /tmp/idvc-man-root/usr/bin/idvc-man --help
       - name: Verify external data preserved after install
         run: |
-          # Verify no unexpected host data was modified
-          echo "Verifying install integrity complete"
+          # Verify no unexpected host data was modified outside the install root.
+          # The staging root and source tree are read-only for this check.
+          test -d packaging/deb/usr/bin
+          test -x packaging/deb/usr/bin/idvc-man
+          if git status --porcelain -- packaging/ | grep -q .; then
+            echo "ERROR: packaging tree was modified" >&2
+            exit 1
+          fi
 
   appimage:
     name: .AppImage package (portable)
@@ -151,18 +174,22 @@ jobs:
           sha256sum -c appimagetool.sha256
           chmod +x appimagetool
           ./appimagetool --version
-      - name: Make AppRun executable
-        run: chmod +x packaging/appimage/idvc-man.AppDir/AppRun
+      - name: Build idvc-man binary for AppImage
+        run: |
+          cargo build -p idvc-man --release
+          mkdir -p packaging/appimage/idvc-man.AppDir/usr/bin
+          cp target/release/idvc-man packaging/appimage/idvc-man.AppDir/usr/bin/idvc-man
+          test -x packaging/appimage/idvc-man.AppDir/usr/bin/idvc-man
+          test -s packaging/appimage/idvc-man.AppDir/idvc-man.desktop
+          test -s packaging/appimage/idvc-man.AppDir/idvc-man.png
+          chmod +x packaging/appimage/idvc-man.AppDir/AppRun
       - name: Build .AppImage
-        run: ./appimagetool packaging/appimage/idvc-man.AppDir idvc-man-0.1.0-x86_64.AppImage
+        run: |
+          ARCH=x86_64 ./appimagetool packaging/appimage/idvc-man.AppDir idvc-man-0.1.0-x86_64.AppImage
+          test -s idvc-man-0.1.0-x86_64.AppImage
       - name: Inspect AppImage ELF
         run: |
-          if [ -f idvc-man-0.1.0-x86_64.AppImage ]; then
-            readelf -d idvc-man-0.1.0-x86_64.AppImage | head -40
-            objdump -p idvc-man-0.1.0-x86_64.AppImage | grep NEEDED | head -40
-          fi
+          readelf -d idvc-man-0.1.0-x86_64.AppImage | head -40
+          objdump -p idvc-man-0.1.0-x86_64.AppImage | grep NEEDED | head -40
       - name: Smoke test AppImage
-        run: |
-          if [ -f idvc-man-0.1.0-x86_64.AppImage ]; then
-            ./idvc-man-0.1.0-x86_64.AppImage --help
-          fi
+        run: ./idvc-man-0.1.0-x86_64.AppImage --help
