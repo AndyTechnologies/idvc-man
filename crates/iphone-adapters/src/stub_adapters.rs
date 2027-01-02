@@ -56,6 +56,10 @@ impl BackupInspectionPort for BackupInspectionAdapter {
             "backup inspection not wired".into(),
         ))
     }
+
+    fn import_backup(&self, _source_path: &Path) -> Result<Backup, PortError> {
+        Err(PortError::NotImplemented("backup import not wired".into()))
+    }
 }
 
 stub_port!(FirmwareCatalogAdapter);

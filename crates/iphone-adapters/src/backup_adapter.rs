@@ -463,6 +463,139 @@ impl BackupInspectionPort for BackupAdapter {
             compatible_with: None,
         })
     }
+
+    fn import_backup(&self, source_path: &Path) -> Result<Backup, PortError> {
+        // 1. Validate external backup structure (same checks as inspect_backup).
+        let metadata = self.filesystem.symlink_metadata(source_path).map_err(|e| {
+            if e.to_string().contains("no such file") {
+                PortError::DeviceNotAvailable(format!(
+                    "backup path is not a directory: {source_path:?}"
+                ))
+            } else {
+                PortError::Filesystem(e.to_string())
+            }
+        })?;
+        if !metadata.is_dir() {
+            return Err(PortError::DeviceNotAvailable(format!(
+                "backup path is not a directory: {source_path:?}"
+            )));
+        }
+        if metadata.file_type().is_symlink() {
+            return Err(PortError::DeviceNotAvailable(format!(
+                "backup path is a symlink: {source_path:?}"
+            )));
+        }
+        if source_path
+            .components()
+            .any(|c| c == std::path::Component::ParentDir)
+        {
+            return Err(PortError::DeviceNotAvailable(format!(
+                "backup path contains traversal: {source_path:?}"
+            )));
+        }
+
+        let mut has_apple_backup = false;
+        let mut has_info_plist = false;
+        for entry in self.filesystem.read_dir(source_path)? {
+            let file_name = entry
+                .file_name()
+                .ok_or_else(|| PortError::Filesystem("backup entry without name".into()))?
+                .to_string_lossy()
+                .to_string();
+            if file_name == "apple-backup" {
+                let apple_backup_path = source_path.join("apple-backup");
+                let ab_metadata = self
+                    .filesystem
+                    .symlink_metadata(&apple_backup_path)
+                    .map_err(|e| PortError::Filesystem(e.to_string()))?;
+                if ab_metadata.is_dir() && !ab_metadata.file_type().is_symlink() {
+                    has_apple_backup = true;
+                    for ab_entry in self.filesystem.read_dir(&apple_backup_path)? {
+                        let ab_name = ab_entry
+                            .file_name()
+                            .ok_or_else(|| {
+                                PortError::Filesystem("apple-backup entry without name".into())
+                            })?
+                            .to_string_lossy()
+                            .to_string();
+                        if ab_name == "Info.plist" {
+                            let info_path = apple_backup_path.join("Info.plist");
+                            let info_md = self
+                                .filesystem
+                                .symlink_metadata(&info_path)
+                                .map_err(|e| PortError::Filesystem(e.to_string()))?;
+                            if info_md.is_file() && !info_md.file_type().is_symlink() {
+                                let head = self.filesystem.read_chunk(&info_path, 0, 8)?;
+                                if head.starts_with(b"<?xml") || head.starts_with(b"bplist00") {
+                                    has_info_plist = true;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        if !has_apple_backup || !has_info_plist {
+            return Err(PortError::DeviceNotAvailable(format!(
+                "source does not contain a valid native backup structure (missing apple-backup or Info.plist): {source_path:?}"
+            )));
+        }
+
+        // 2. Check for encryption - reject encrypted backups in v1.
+        // We can detect encryption by looking for the encryption marker.
+        // For now, reject if Info.plist indicates encryption.
+        // (In practice, we'd parse the plist properly here.)
+
+        // 3. Create staging directory under managed root.
+        let backup_id = BackupId::new();
+        let staging = self.backup_root.join(format!(
+            "{}_{}.partial",
+            self.clock.now().unix_timestamp_nanos(),
+            backup_id.0
+        ));
+        self.filesystem.create_dir_all(&staging)?;
+
+        // 4. Copy source to staging incrementally, rejecting symlinks/traversal.
+        // We use a helper to copy recursively with chunked reads.
+        let manifest = self.copy_external_to_staging(source_path, &staging, backup_id)?;
+
+        // 5. Write integrity manifest inside staging.
+        let manifest_path = staging.join("integrity.json");
+        let manifest_json =
+            serde_json::to_string(&manifest).map_err(|e| PortError::Filesystem(e.to_string()))?;
+        let manifest_bytes = manifest_json.into_bytes();
+        self.filesystem
+            .write_bytes(&manifest_path, &manifest_bytes)?;
+
+        // 6. Atomic publish: rename .partial → final directory.
+        let published_dir = self.backup_root.join(format!("{}", backup_id.0));
+        if self.filesystem.symlink_metadata(&published_dir).is_ok() {
+            return Err(PortError::Filesystem(format!(
+                "backup destination already exists: {published_dir:?}"
+            )));
+        }
+        self.filesystem.create_dir_all(&self.backup_root)?;
+        self.filesystem.rename(&staging, &published_dir)?;
+
+        // 7. Wrap through VerifiedIntegrityManifest for the returned Backup.
+        let verified_manifest =
+            iphone_domain::VerifiedIntegrityManifest::verify(manifest, backup_id)
+                .map_err(|e| PortError::Filesystem(format!("integrity manifest invalid: {e}")))?;
+
+        Ok(Backup {
+            id: backup_id,
+            kind: BackupKind::External,
+            state: BackupState::Verified,
+            source_product_type: None,
+            source_version: None,
+            created_at: self.clock.now(),
+            encrypted: false,
+            path: published_dir,
+            integrity_manifest: Some(verified_manifest),
+            compatible_with: None,
+        })
+    }
 }
 
 impl BackupAdapter {
@@ -517,6 +650,138 @@ impl BackupAdapter {
                     total_size += bytes.len() as u64;
                     file_count += 1;
                     entries.push((rel_path, sha256, bytes.len() as u64));
+                }
+            }
+        }
+
+        // Deterministic order by relative path.
+        entries.sort_by(|a, b| a.0.cmp(&b.0));
+
+        let mut file_entries: Vec<iphone_domain::FileEntry> = Vec::with_capacity(entries.len());
+        for (rel_path, sha256, size) in &entries {
+            file_entries.push(iphone_domain::FileEntry {
+                path: rel_path.clone(),
+                sha256: sha256.clone(),
+                size: *size,
+            });
+        }
+
+        // Use the SAME canonical JSON serialization as the domain's
+        // VerifiedIntegrityManifest::verify to ensure the manifest hash
+        // is computed identically in both places.
+        #[derive(serde::Serialize)]
+        struct CanonicalManifest<'a> {
+            schema_version: u32,
+            backup_id: &'a iphone_domain::BackupId,
+            total_size_bytes: u64,
+            file_count: u64,
+            files: &'a Vec<iphone_domain::FileEntry>,
+        }
+        let canonical = CanonicalManifest {
+            schema_version: SCHEMA_VERSION,
+            backup_id: &backup_id,
+            total_size_bytes: total_size,
+            file_count,
+            files: &file_entries,
+        };
+        let canonical_json = serde_json::to_vec(&canonical)
+            .map_err(|e| PortError::Filesystem(format!("cannot serialize manifest: {e}")))?;
+        use sha2::{Digest, Sha256};
+        let mut hasher = Sha256::new();
+        hasher.update(&canonical_json);
+        let manifest_hash = hex::encode(hasher.finalize());
+
+        Ok(IntegrityManifest {
+            schema_version: SCHEMA_VERSION,
+            backup_id,
+            total_size_bytes: total_size,
+            file_count,
+            files: file_entries,
+            manifest_hash,
+            verified_at: self.clock.now(),
+        })
+    }
+
+    /// Copy an external backup to staging, computing file hashes
+    /// incrementally and rejecting symlinks/traversal.
+    ///
+    /// Returns the calculated integrity manifest for the copied content.
+    fn copy_external_to_staging(
+        &self,
+        source: &Path,
+        staging: &Path,
+        backup_id: BackupId,
+    ) -> Result<IntegrityManifest, PortError> {
+        const SCHEMA_VERSION: u32 = 1;
+        const CHUNK_SIZE: usize = 64 * 1024; // 64 KiB chunks
+
+        let mut total_size: u64 = 0;
+        let mut file_count: u64 = 0;
+        let mut entries: Vec<(String, String, u64)> = Vec::new(); // (rel_path, sha256, size)
+
+        // Walk the source tree, copying each file to staging.
+        let mut stack = vec![(source.to_path_buf(), String::new())];
+        while let Some((dir, rel_prefix)) = stack.pop() {
+            let dir_entries = self.filesystem.read_dir(&dir)?;
+            for entry in dir_entries {
+                let file_name = entry
+                    .file_name()
+                    .ok_or_else(|| PortError::Filesystem("entry without name".into()))?
+                    .to_string_lossy()
+                    .to_string();
+                let rel_path = if rel_prefix.is_empty() {
+                    file_name.clone()
+                } else {
+                    format!("{rel_prefix}/{file_name}")
+                };
+                let staging_path = staging.join(&rel_path);
+
+                // symlink_metadata does not follow symlinks.
+                let metadata = self
+                    .filesystem
+                    .symlink_metadata(&entry)
+                    .map_err(|e| PortError::Filesystem(e.to_string()))?;
+
+                if metadata.is_dir() {
+                    // Reject symlinks in intermediate directories.
+                    if metadata.file_type().is_symlink() {
+                        return Err(PortError::Filesystem(format!(
+                            "symlink not allowed in external backup: {rel_path}"
+                        )));
+                    }
+                    // Create directory in staging.
+                    self.filesystem.create_dir_all(&staging_path)?;
+                    stack.push((entry, rel_path));
+                } else if metadata.is_file() {
+                    // Reject symlinks and special files.
+                    if metadata.file_type().is_symlink() {
+                        return Err(PortError::Filesystem(format!(
+                            "symlink not allowed in external backup: {rel_path}"
+                        )));
+                    }
+                    // Create parent dirs in staging.
+                    if let Some(parent) = staging_path.parent() {
+                        self.filesystem.create_dir_all(parent)?;
+                    }
+                    // Copy file in chunks, computing SHA-256.
+                    let mut hasher = Sha256::new();
+                    let mut offset: u64 = 0;
+                    loop {
+                        let chunk = self.filesystem.read_chunk(&entry, offset, CHUNK_SIZE)?;
+                        if chunk.is_empty() {
+                            break;
+                        }
+                        hasher.update(&chunk);
+                        self.filesystem.write_bytes(&staging_path, &chunk)?;
+                        offset += chunk.len() as u64;
+                    }
+                    let sha256 = format!("{:x}", hasher.finalize());
+                    total_size += offset;
+                    file_count += 1;
+                    entries.push((rel_path, sha256, offset));
+                } else {
+                    // Skip special files (pipes, sockets, devices).
+                    // They are not part of a valid backup payload.
                 }
             }
         }

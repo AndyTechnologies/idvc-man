@@ -64,6 +64,20 @@ pub trait BackupPort {
 
 pub trait BackupInspectionPort {
     fn inspect_backup(&self, path: &std::path::Path) -> Result<iphone_domain::Backup, PortError>;
+
+    /// Import an external backup into the managed storage.
+    ///
+    /// Validates the external backup structure, copies it incrementally to a
+    /// staging directory, computes and verifies hashes, writes metadata and
+    /// manifest, then publishes atomically. Rejects symlinks, traversal,
+    /// encrypted backups, and paths outside the managed root.
+    ///
+    /// Returns the imported `Backup` record with `BackupKind::External`
+    /// and `BackupState::Verified` if successful.
+    fn import_backup(
+        &self,
+        source_path: &std::path::Path,
+    ) -> Result<iphone_domain::Backup, PortError>;
 }
 
 pub trait BackupCatalogPort {

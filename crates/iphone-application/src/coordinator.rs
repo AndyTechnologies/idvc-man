@@ -857,8 +857,8 @@ mod tests {
 
     /// Creates a valid test manifest with a properly computed canonical hash.
     fn make_test_manifest(backup_id: iphone_domain::BackupId) -> iphone_domain::IntegrityManifest {
-        use sha2::{Digest, Sha256};
         use serde_json;
+        use sha2::{Digest, Sha256};
         // Compute canonical hash for empty manifest.
         #[derive(serde::Serialize)]
         struct CanonicalManifest<'a> {
@@ -951,6 +951,13 @@ mod tests {
             _path: &std::path::Path,
         ) -> Result<iphone_domain::Backup, PortError> {
             Err(PortError::NotImplemented("inspect".into()))
+        }
+
+        fn import_backup(
+            &self,
+            _source_path: &std::path::Path,
+        ) -> Result<iphone_domain::Backup, PortError> {
+            Err(PortError::NotImplemented("import".into()))
         }
     }
     impl BackupCatalogPort for FakePorts {
