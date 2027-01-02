@@ -1,7 +1,7 @@
 Source: idvc-man
 Section: utils
 Priority: optional
-Maintainer: AndyTechnologies/idvc-man <https://github.com/AndyTechnologies/idvc-man/issues>
+Maintainer: Andy <garciandy579@gmail.com>
 Build-Depends: debhelper (>= 9), dpkg-dev (>= 1.17)
 Standards-Version: 4.6.2
 
@@ -19,6 +19,5 @@ Description: iPhone manager for Linux (experimental packaging spike)
  .
  This is not a v1.0.0 release and must not be published as a public
  release until the project license is determined and redistribution is
- legally verified. No established package maintainer contact exists yet;
- see https://github.com/AndyTechnologies/idvc-man/issues for contact.
+ legally verified.
 Homepage: https://github.com/AndyTechnologies/idvc-man
