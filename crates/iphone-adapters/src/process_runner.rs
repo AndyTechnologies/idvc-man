@@ -197,20 +197,18 @@ impl ProcessRunnerPort for ProcessRunner {
                         // byte bound, surface OutputExceeded instead of a bare
                         // timeout so callers know output was truncated by the
                         // limit rather than genuinely complete.
-                        let (stdout, stdout_exceeded) = stdout_handle
+                        let (_, stdout_exceeded) = stdout_handle
                             .join()
                             .map_err(|e| PortError::NativeTool(format!("{e:?}")))?
                             .map_err(|e| PortError::NativeTool(e.to_string()))?;
-                        let (stderr, stderr_exceeded) = stderr_handle
+                        let (_, stderr_exceeded) = stderr_handle
                             .join()
                             .map_err(|e| PortError::NativeTool(format!("{e:?}")))?
                             .map_err(|e| PortError::NativeTool(e.to_string()))?;
                         if stdout_exceeded || stderr_exceeded {
                             return Err(PortError::OutputExceeded(max_output_size));
                         }
-                        return Err(PortError::Timeout(format!(
-                            "native tool exceeded deadline; partial stdout: {stdout:?}; partial stderr: {stderr:?}"
-                        )));
+                        return Err(PortError::Timeout("native tool exceeded deadline".into()));
                     }
                     thread::sleep(Duration::from_millis(10));
                 }
@@ -272,6 +270,7 @@ mod tests {
     use super::*;
     use iphone_domain::NativeTool;
     use std::ffi::OsString;
+    use std::os::unix::fs::PermissionsExt;
 
     #[test]
     fn unregistered_tool_is_rejected() {
@@ -368,6 +367,45 @@ mod tests {
         let message = err.to_string();
         assert!(!message.contains("/bin/sleep"));
         assert!(!message.contains("30"));
+    }
+
+    #[test]
+    fn timeout_error_does_not_leak_partial_output() {
+        // RED: The Timeout error message must not include partial stdout/stderr,
+        // because those can contain UDIDs, private paths, or credentials.
+        // Create a temporary executable that writes a sensitive marker and then
+        // sleeps longer than the timeout.
+        let marker = "SENSITIVE_UDID_A1B2C3D4E5F6";
+        let script = format!("#!/bin/sh\necho {marker}\nsleep 30\n");
+        let script_path = std::env::temp_dir().join(format!("idvc-man-test-{marker}.sh"));
+        std::fs::write(&script_path, &script).unwrap();
+        std::fs::set_permissions(&script_path, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        let mut registry = TrustedExecutableRegistry::new();
+        let _ = registry.register(
+            NativeToolIdentity::IdeviceId,
+            script_path.canonicalize().unwrap(),
+        );
+        let runner = ProcessRunner::new(registry);
+        let err = runner
+            .run_tool_with_timeout(
+                NativeTool::IdeviceId,
+                &[],
+                Duration::from_millis(100),
+                MAX_OUTPUT_SIZE,
+            )
+            .unwrap_err();
+        assert!(matches!(err, PortError::Timeout(_)));
+        let message = err.to_string();
+        assert!(
+            !message.contains(marker),
+            "timeout error must not leak partial stdout: {message}"
+        );
+        assert!(
+            !message.contains("SENSITIVE"),
+            "timeout error must not leak partial stdout: {message}"
+        );
+        let _ = std::fs::remove_file(&script_path);
     }
 
     #[test]

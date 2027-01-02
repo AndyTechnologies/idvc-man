@@ -1,0 +1,11 @@
+idvc-man (0.1.0) experimental; urgency=medium
+
+  * Experimental ODD-01.5 packaging spike.
+  * Device detection and identification via udev/libimobiledevice are planned
+    for ODD-03; backups, IPSW firmware catalog browsing, verified download,
+    and non-erasing iOS updates are not implemented in this release.
+  * This is not a v1.0.0 release and must not be published as a public
+    release until the project license is determined and redistribution is
+    legally verified.
+
+ -- idvc-man <packaging@andytechnologies.example.invalid>  Mon, 29 Dec 2026 12:00:00 +0000

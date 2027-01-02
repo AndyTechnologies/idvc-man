@@ -10,6 +10,10 @@ serde_json = { workspace = true }
 thiserror = { workspace = true }
 time = { workspace = true }
 uuid = { workspace = true, features = ["v4", "serde"] }
+# Required for canonical manifest hash calculation (SHA-256).
+sha2 = { workspace = true }
+# Required for hex encoding of SHA-256 digests.
+hex = { workspace = true }
 
 # Domain deliberately depends on NO GUI, NO native iOS tooling, and NO
 # OS-specific infrastructure. All external concerns are expressed through

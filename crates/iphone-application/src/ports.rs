@@ -4,6 +4,7 @@
 //! raw `std::process::Output` or strings parsed inside the domain.
 
 use iphone_domain::{Device, OperationId, PairingStatus};
+use std::sync::Arc;
 use thiserror::Error;
 
 #[derive(Error, Debug, Clone, PartialEq, Eq)]
@@ -63,6 +64,20 @@ pub trait BackupPort {
 
 pub trait BackupInspectionPort {
     fn inspect_backup(&self, path: &std::path::Path) -> Result<iphone_domain::Backup, PortError>;
+
+    /// Import an external backup into the managed storage.
+    ///
+    /// Validates the external backup structure, copies it incrementally to a
+    /// staging directory, computes and verifies hashes, writes metadata and
+    /// manifest, then publishes atomically. Rejects symlinks, traversal,
+    /// encrypted backups, and paths outside the managed root.
+    ///
+    /// Returns the imported `Backup` record with `BackupKind::External`
+    /// and `BackupState::Verified` if successful.
+    fn import_backup(
+        &self,
+        source_path: &std::path::Path,
+    ) -> Result<iphone_domain::Backup, PortError>;
 }
 
 pub trait BackupCatalogPort {
@@ -123,6 +138,61 @@ pub trait FileSystemPort {
     fn read_bytes(&self, path: &std::path::Path) -> Result<Vec<u8>, PortError>;
     fn write_bytes(&self, path: &std::path::Path, bytes: &[u8]) -> Result<(), PortError>;
     fn create_dir_all(&self, path: &std::path::Path) -> Result<(), PortError>;
+    /// Atomically rename `from` to `to`. Both paths must be on the same
+    /// filesystem.
+    fn rename(&self, from: &std::path::Path, to: &std::path::Path) -> Result<(), PortError>;
+    /// List the entries of a directory, returning their paths relative to
+    /// the directory itself. Used for recursive manifest calculation.
+    fn read_dir(&self, path: &std::path::Path) -> Result<Vec<std::path::PathBuf>, PortError>;
+    /// Symlink metadata without following symlinks. Used to distinguish
+    /// regular files from directories and special files during manifest
+    /// calculation.
+    fn symlink_metadata(&self, path: &std::path::Path) -> Result<std::fs::Metadata, PortError>;
+    /// Read a chunk of `size` bytes starting at `offset` from `path`.
+    /// Implementations should avoid loading the entire file into memory.
+    /// Default implementation reads the whole file and slices (safe but not
+    /// memory-bounded); override for incremental reading.
+    fn read_chunk(
+        &self,
+        path: &std::path::Path,
+        offset: u64,
+        size: usize,
+    ) -> Result<Vec<u8>, PortError> {
+        let bytes = self.read_bytes(path)?;
+        Ok(bytes
+            .get(offset as usize..(offset as usize).saturating_add(size))
+            .unwrap_or_default()
+            .to_vec())
+    }
+}
+
+impl<T: FileSystemPort + ?Sized> FileSystemPort for Arc<T> {
+    fn read_bytes(&self, path: &std::path::Path) -> Result<Vec<u8>, PortError> {
+        (**self).read_bytes(path)
+    }
+    fn write_bytes(&self, path: &std::path::Path, bytes: &[u8]) -> Result<(), PortError> {
+        (**self).write_bytes(path, bytes)
+    }
+    fn create_dir_all(&self, path: &std::path::Path) -> Result<(), PortError> {
+        (**self).create_dir_all(path)
+    }
+    fn rename(&self, from: &std::path::Path, to: &std::path::Path) -> Result<(), PortError> {
+        (**self).rename(from, to)
+    }
+    fn read_dir(&self, path: &std::path::Path) -> Result<Vec<std::path::PathBuf>, PortError> {
+        (**self).read_dir(path)
+    }
+    fn symlink_metadata(&self, path: &std::path::Path) -> Result<std::fs::Metadata, PortError> {
+        (**self).symlink_metadata(path)
+    }
+    fn read_chunk(
+        &self,
+        path: &std::path::Path,
+        offset: u64,
+        size: usize,
+    ) -> Result<Vec<u8>, PortError> {
+        (**self).read_chunk(path, offset, size)
+    }
 }
 
 pub trait UsbEventPort {

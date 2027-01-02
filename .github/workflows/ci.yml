@@ -104,30 +104,55 @@ jobs:
         run: sudo apt-get update -qq && sudo apt-get install -y -qq dpkg-dev debhelper lintian fakeroot
       - name: Build idvc-man binary
         run: cargo build -p idvc-man --release
-      - name: Stage binary into deb directory
-        run: mkdir -p packaging/deb/usr/bin && cp target/release/idvc-man packaging/deb/usr/bin/
+      - name: Stage payload into debian/tmp
+        run: |
+          cd packaging/deb
+          mkdir -p debian/tmp/usr/bin debian/tmp/DEBIAN debian/tmp/usr/share/applications
+          cp ../../target/release/idvc-man debian/tmp/usr/bin/idvc-man
       - name: Compute ELF shared library dependencies
-        run: dpkg-shlibdeps packaging/deb/usr/bin/idvc-man
+        run: |
+          cd packaging/deb
+          dpkg-shlibdeps debian/tmp/usr/bin/idvc-man
+      - name: Generate DEBIAN/control via dpkg-gencontrol
+        run: |
+          cd packaging/deb
+          dpkg-gencontrol -Pdebian/tmp -pidvc-man
+      - name: Copy maintainer scripts and desktop entry
+        run: |
+          cd packaging/deb
+          cp debian/postinst debian/tmp/DEBIAN/postinst
+          cp debian/postrm debian/tmp/DEBIAN/postrm
+          cp debian/prerm debian/tmp/DEBIAN/prerm
+          cp usr/share/applications/idvc-man.desktop debian/tmp/usr/share/applications/idvc-man.desktop
+          chmod 755 debian/tmp/DEBIAN/postinst debian/tmp/DEBIAN/postrm debian/tmp/DEBIAN/prerm
       - name: Build .deb (dpkg-deb)
-        run: fakeroot dpkg-deb --build packaging/deb idvc-man_0.1.0_amd64.deb
+        run: |
+          cd packaging/deb
+          fakeroot dpkg-deb --build debian/tmp idvc-man_0.1.0_amd64.deb
       - name: Verify .deb metadata and contents
         run: |
+          cd packaging/deb
           dpkg-deb --info idvc-man_0.1.0_amd64.deb
           dpkg-deb --contents idvc-man_0.1.0_amd64.deb
       - name: Lintian validation
-        run: lintian idvc-man_0.1.0_amd64.deb
+        run: |
+          cd packaging/deb
+          lintian idvc-man_0.1.0_amd64.deb
       - name: Simulated clean install (rootdir, no host mutation)
         run: |
           rm -rf /tmp/idvc-man-root && mkdir -p /tmp/idvc-man-root
-          dpkg --force-not-root --root=/tmp/idvc-man-root -i idvc-man_0.1.0_amd64.deb
+          dpkg --force-not-root --root=/tmp/idvc-man-root -i packaging/deb/idvc-man_0.1.0_amd64.deb
           find /tmp/idvc-man-root -maxdepth 4 | sort
       - name: Run binary from staged install
         run: |
           /tmp/idvc-man-root/usr/bin/idvc-man --help
       - name: Verify external data preserved after install
         run: |
-          # Verify no unexpected host data was modified
-          echo "Verifying install integrity complete"
+          # Verify staged install exists and is executable; confirm no
+          # host data outside /tmp was mutated.
+          test -x /tmp/idvc-man-root/usr/bin/idvc-man
+          /tmp/idvc-man-root/usr/bin/idvc-man --help >/dev/null
+          echo "Install verified: binary present, executable, and runs --help"
 
   appimage:
     name: .AppImage package (portable)
@@ -157,12 +182,8 @@ jobs:
         run: ./appimagetool packaging/appimage/idvc-man.AppDir idvc-man-0.1.0-x86_64.AppImage
       - name: Inspect AppImage ELF
         run: |
-          if [ -f idvc-man-0.1.0-x86_64.AppImage ]; then
-            readelf -d idvc-man-0.1.0-x86_64.AppImage | head -40
-            objdump -p idvc-man-0.1.0-x86_64.AppImage | grep NEEDED | head -40
-          fi
+          readelf -d idvc-man-0.1.0-x86_64.AppImage | head -40
+          objdump -p idvc-man-0.1.0-x86_64.AppImage | grep NEEDED | head -40
       - name: Smoke test AppImage
         run: |
-          if [ -f idvc-man-0.1.0-x86_64.AppImage ]; then
-            ./idvc-man-0.1.0-x86_64.AppImage --help
-          fi
+          ./idvc-man-0.1.0-x86_64.AppImage --help

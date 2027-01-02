@@ -21,7 +21,9 @@
 //! it `start()` returns `NotImplemented`.
 
 #[cfg(feature = "udev-backend")]
-use libc::{POLLIN, close as libc_close, pipe as libc_pipe, poll, pollfd};
+use libc::{
+    POLLERR, POLLHUP, POLLIN, POLLNVAL, close as libc_close, pipe as libc_pipe, poll, pollfd,
+};
 use std::collections::HashMap;
 #[cfg(feature = "udev-backend")]
 use std::os::unix::io::AsRawFd;
@@ -30,6 +32,9 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 
 use iphone_application::ports::{PortError, UsbEventPort, usb_event};
+
+/// Tipo de callback de suscriptor de eventos USB.
+type UsbEventCallback = Arc<Mutex<Box<dyn FnMut(usb_event::Event) + Send>>>;
 
 /// Opaque handle to an active subscription. Use `monitor.cancel(sub)` to
 /// remove it; dropping the monitor cancels all subscriptions.
@@ -152,7 +157,7 @@ impl UsbMonitor {
         #[cfg(feature = "udev-backend")]
         {
             let inner = self.inner.as_ref().expect("monitor inner missing");
-            let mut handle = inner.handle.lock().expect("monitor handle mutex poisoned");
+            let handle = inner.handle.lock().expect("monitor handle mutex poisoned");
             if handle.is_some() {
                 return Ok(());
             }
@@ -165,7 +170,7 @@ impl UsbMonitor {
             drop(state);
             drop(handle);
 
-            let inner_clone = Arc::clone(&inner);
+            let inner_clone = Arc::clone(inner);
             let h = thread::spawn(move || {
                 let _result = run_monitor_loop(
                     Arc::clone(&inner_clone.state),
@@ -329,7 +334,9 @@ fn run_monitor_loop(
             if errno == libc::EINTR {
                 continue;
             }
-            return Err(PortError::NativeTool(format!("udev poll failed: errno {errno}")));
+            return Err(PortError::NativeTool(format!(
+                "udev poll failed: errno {errno}"
+            )));
         }
         if rc == 0 {
             continue; // timeout: re-check stopped flag
@@ -358,7 +365,7 @@ fn run_monitor_loop(
             // Snapshot callbacks under the mutex, release it, then invoke
             // callbacks outside the lock so a callback cannot deadlock the
             // monitor (e.g. by subscribing or cancelling).
-            let cbs: Vec<Arc<Mutex<Box<dyn FnMut(usb_event::Event) + Send>>>> = {
+            let cbs: Vec<UsbEventCallback> = {
                 let s = state.lock().expect("monitor state mutex poisoned");
                 s.subscribers.values().cloned().collect()
             };
