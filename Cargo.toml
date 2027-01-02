@@ -17,6 +17,8 @@ sha2 = "0.10"
 time = { version = "0.3", features = ["serde"] }
 uuid = { version = "1", features = ["v4", "serde"] }
 tracing = "0.1"
+# Required for hex encoding of SHA-256 digests in domain layer.
+hex = "0.4"
 
 # Application layer.
 directories = "5"

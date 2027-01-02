@@ -855,6 +855,42 @@ mod tests {
 
     use iphone_domain::BackupKind;
 
+    /// Creates a valid test manifest with a properly computed canonical hash.
+    fn make_test_manifest(backup_id: iphone_domain::BackupId) -> iphone_domain::IntegrityManifest {
+        use sha2::{Digest, Sha256};
+        use serde_json;
+        // Compute canonical hash for empty manifest.
+        #[derive(serde::Serialize)]
+        struct CanonicalManifest<'a> {
+            schema_version: u32,
+            backup_id: &'a iphone_domain::BackupId,
+            total_size_bytes: u64,
+            file_count: u64,
+            files: &'a Vec<iphone_domain::FileEntry>,
+        }
+        let canonical = CanonicalManifest {
+            schema_version: 1,
+            backup_id: &backup_id,
+            total_size_bytes: 0,
+            file_count: 0,
+            files: &vec![],
+        };
+        let canonical_json = serde_json::to_vec(&canonical).unwrap();
+        let mut hasher = Sha256::new();
+        hasher.update(&canonical_json);
+        let computed_hash = hex::encode(hasher.finalize());
+
+        iphone_domain::IntegrityManifest {
+            schema_version: 1,
+            backup_id,
+            total_size_bytes: 0,
+            file_count: 0,
+            files: vec![],
+            manifest_hash: computed_hash,
+            verified_at: time::OffsetDateTime::UNIX_EPOCH,
+        }
+    }
+
     // One fake implementing every port so the 16-parameter constructor type-checks.
     struct FakePorts;
 
@@ -1859,16 +1895,7 @@ mod tests {
         );
         // Mark as restorable: Verified + manifest + compatible.
         backup.state = iphone_domain::BackupState::Verified;
-        let manifest = iphone_domain::IntegrityManifest {
-            schema_version: 1,
-            backup_id: backup.id,
-            total_size_bytes: 0,
-            file_count: 0,
-            files: vec![],
-            manifest_hash: "0000000000000000000000000000000000000000000000000000000000000000"
-                .into(),
-            verified_at: now,
-        };
+        let manifest = make_test_manifest(backup.id);
         let verified =
             iphone_domain::VerifiedIntegrityManifest::verify(manifest, backup.id).unwrap();
         backup.integrity_manifest = Some(verified);

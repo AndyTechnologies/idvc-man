@@ -15,3 +15,6 @@ uuid = { workspace = true, features = ["v4"] }
 # Application does not depend on GPUI or native iOS tooling.
 
 [dev-dependencies]
+hex = { workspace = true }
+sha2 = { workspace = true }
+serde_json = { workspace = true }

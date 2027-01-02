@@ -13,20 +13,21 @@ thiserror = { workspace = true }
 sha2 = { workspace = true }
 time = { workspace = true }
 uuid = { workspace = true, features = ["v4"] }
+hex = { workspace = true }
 
 # Infrastructure / adapters.
 ureq = { workspace = true }
 udev = { workspace = true, optional = true }
-libc = { workspace = true, optional = true }
-plist = { workspace = true, optional = true }
+# libc is required for atomic non-overwriting publish via renameat2(2).
+libc = { workspace = true }
 
 # Native-backend features are opt-in so the workspace compiles without
 # system libraries (libudev, libplist) during bootstrap. Activate them in
 # ODD-03/ODD-04 when native integration is implemented.
 [features]
 default = []
-udev-backend = ["dep:udev", "dep:libc"]
-plist-backend = ["dep:plist"]
+udev-backend = ["dep:udev"]
+plist-backend = []
 
 [dev-dependencies]
 tempfile = { workspace = true }

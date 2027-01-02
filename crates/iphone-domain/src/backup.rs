@@ -94,11 +94,37 @@ pub enum IntegrityManifestError {
     TotalSizeMismatch,
     #[error("backup_id mismatch: manifest belongs to a different backup")]
     BackupIdMismatch,
+    #[error("manifest hash mismatch: computed {computed}, expected {expected}")]
+    ManifestHashMismatch { computed: String, expected: String },
+    #[error("overflow computing total size")]
+    TotalSizeOverflow,
+    #[error("file path is not a valid relative path: {0}")]
+    InvalidFilePath(String),
+    #[error("duplicate file path in manifest: {0}")]
+    DuplicateFilePath(String),
+    #[error("files not in canonical order")]
+    FilesNotCanonicalOrder,
+}
+
+/// Canonical fields that participate in the manifest hash calculation.
+/// Excludes `manifest_hash` (self-reference) and `verified_at` (time-dependent).
+#[derive(Serialize)]
+struct CanonicalManifest<'a> {
+    schema_version: u32,
+    backup_id: &'a BackupId,
+    total_size_bytes: u64,
+    file_count: u64,
+    files: &'a Vec<FileEntry>,
 }
 
 /// A manifest that has passed internal validation. Only instances built
 /// through `verify()` should be considered proof of integrity.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+///
+/// This type is NOT Deserialize directly - deserialization must go through
+/// `IntegrityManifest` and then be validated via `verify()`. This prevents
+/// bypassing validation by constructing a `VerifiedIntegrityManifest`
+/// directly from serialized data.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct VerifiedIntegrityManifest {
     inner: IntegrityManifest,
 }
@@ -106,9 +132,16 @@ pub struct VerifiedIntegrityManifest {
 impl VerifiedIntegrityManifest {
     /// Validates internal consistency and wraps the manifest.
     ///
-    /// Checks: known schema version, non-empty SHA-256 manifest_hash,
-    /// `file_count == files.len()`, `total_size_bytes == sum(file.size)`,
-    /// and that `manifest.backup_id` matches `expected_backup_id`.
+    /// Checks:
+    /// - known schema version (must be 1)
+    /// - non-empty SHA-256 manifest_hash (64 hex chars)
+    /// - `file_count == files.len()`
+    /// - `total_size_bytes == sum(file.size)` with checked arithmetic
+    /// - `manifest.backup_id` matches `expected_backup_id`
+    /// - canonical manifest hash matches the provided `manifest_hash`
+    /// - file paths are valid relative paths (no `..`, no absolute, no empty)
+    /// - no duplicate file paths
+    /// - files are in canonical (sorted by path) order
     pub fn verify(
         manifest: IntegrityManifest,
         expected_backup_id: BackupId,
@@ -130,19 +163,102 @@ impl VerifiedIntegrityManifest {
         if manifest.file_count != manifest.files.len() as u64 {
             return Err(IntegrityManifestError::FileCountMismatch);
         }
-        let total: u64 = manifest.files.iter().map(|f| f.size).sum();
+        // Checked sum of file sizes to prevent overflow.
+        let total = manifest
+            .files
+            .iter()
+            .try_fold(0u64, |acc, f| acc.checked_add(f.size))
+            .ok_or(IntegrityManifestError::TotalSizeOverflow)?;
         if manifest.total_size_bytes != total {
             return Err(IntegrityManifestError::TotalSizeMismatch);
         }
         if manifest.backup_id != expected_backup_id {
             return Err(IntegrityManifestError::BackupIdMismatch);
         }
+
+        // Validate file paths: must be valid relative paths, no duplicates,
+        // and in canonical order.
+        let mut seen_paths = std::collections::HashSet::new();
+        for (i, entry) in manifest.files.iter().enumerate() {
+            // Path must not be empty, absolute, or contain traversal.
+            if entry.path.is_empty() {
+                return Err(IntegrityManifestError::InvalidFilePath(
+                    "file path cannot be empty".to_string(),
+                ));
+            }
+            if entry.path.starts_with('/') || entry.path.starts_with("\\") {
+                return Err(IntegrityManifestError::InvalidFilePath(format!(
+                    "file path must be relative: {}",
+                    entry.path
+                )));
+            }
+            if entry.path.contains("..") {
+                return Err(IntegrityManifestError::InvalidFilePath(format!(
+                    "file path must not contain '..': {}",
+                    entry.path
+                )));
+            }
+            // Check for duplicates.
+            if !seen_paths.insert(&entry.path) {
+                return Err(IntegrityManifestError::DuplicateFilePath(
+                    entry.path.clone(),
+                ));
+            }
+            // Check canonical order (sorted by path).
+            if i > 0 && manifest.files[i - 1].path > entry.path {
+                return Err(IntegrityManifestError::FilesNotCanonicalOrder);
+            }
+            // SHA-256 must be valid.
+            if entry.sha256.len() != 64 || !entry.sha256.bytes().all(|b| b.is_ascii_hexdigit()) {
+                return Err(IntegrityManifestError::InvalidManifestHash);
+            }
+        }
+
+        // Recompute canonical manifest hash and compare.
+        let canonical = CanonicalManifest {
+            schema_version: manifest.schema_version,
+            backup_id: &manifest.backup_id,
+            total_size_bytes: manifest.total_size_bytes,
+            file_count: manifest.file_count,
+            files: &manifest.files,
+        };
+        let canonical_json = serde_json::to_vec(&canonical)
+            .map_err(|_| IntegrityManifestError::InvalidManifestHash)?;
+        use sha2::{Digest, Sha256};
+        let mut hasher = Sha256::new();
+        hasher.update(&canonical_json);
+        let computed_hash = hex::encode(hasher.finalize());
+
+        if computed_hash != manifest.manifest_hash {
+            return Err(IntegrityManifestError::ManifestHashMismatch {
+                computed: computed_hash,
+                expected: manifest.manifest_hash,
+            });
+        }
+
         Ok(Self { inner: manifest })
     }
 
     /// Returns the underlying manifest (read-only).
     pub fn inner(&self) -> &IntegrityManifest {
         &self.inner
+    }
+}
+
+impl<'de> serde::Deserialize<'de> for VerifiedIntegrityManifest {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        // Deserialize through IntegrityManifest, then validate.
+        let _manifest = IntegrityManifest::deserialize(deserializer)?;
+        // We cannot validate the backup_id binding here because we don't
+        // have the expected_backup_id. This is by design: deserialization
+        // without validation is not permitted. We return an error to force
+        // callers to use `verify()` explicitly with the expected backup_id.
+        Err(serde::de::Error::custom(
+            "VerifiedIntegrityManifest must be constructed via IntegrityManifest::verify(expected_backup_id)",
+        ))
     }
 }
 
@@ -229,6 +345,33 @@ impl Backup {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json;
+    use sha2::{Digest, Sha256};
+
+    fn make_verified_manifest(backup_id: BackupId) -> IntegrityManifest {
+        // Compute canonical hash for empty manifest.
+        let canonical = CanonicalManifest {
+            schema_version: 1,
+            backup_id: &backup_id,
+            total_size_bytes: 0,
+            file_count: 0,
+            files: &vec![],
+        };
+        let canonical_json = serde_json::to_vec(&canonical).unwrap();
+        let mut hasher = Sha256::new();
+        hasher.update(&canonical_json);
+        let computed_hash = hex::encode(hasher.finalize());
+
+        IntegrityManifest {
+            schema_version: 1,
+            backup_id,
+            total_size_bytes: 0,
+            file_count: 0,
+            files: vec![],
+            manifest_hash: computed_hash,
+            verified_at: OffsetDateTime::now_utc(),
+        }
+    }
 
     #[test]
     fn backup_staging_is_partial_and_not_restorable() {
@@ -270,16 +413,7 @@ mod tests {
             std::path::PathBuf::from("/tmp/x"),
         );
         backup.state = BackupState::Verified;
-        let manifest = IntegrityManifest {
-            schema_version: 1,
-            backup_id: backup.id,
-            total_size_bytes: 0,
-            file_count: 0,
-            files: vec![],
-            manifest_hash: "0000000000000000000000000000000000000000000000000000000000000000"
-                .into(),
-            verified_at: OffsetDateTime::now_utc(),
-        };
+        let manifest = make_verified_manifest(backup.id);
         let verified = VerifiedIntegrityManifest::verify(manifest, backup.id).unwrap();
         backup.integrity_manifest = Some(verified);
         backup.compatible_with = Some(pt);
@@ -322,16 +456,7 @@ mod tests {
             std::path::PathBuf::from("/tmp/x"),
         );
         backup.state = BackupState::Verified;
-        let manifest = IntegrityManifest {
-            schema_version: 1,
-            backup_id: backup.id,
-            total_size_bytes: 0,
-            file_count: 0,
-            files: vec![],
-            manifest_hash: "0000000000000000000000000000000000000000000000000000000000000000"
-                .into(),
-            verified_at: OffsetDateTime::now_utc(),
-        };
+        let manifest = make_verified_manifest(backup.id);
         let verified = VerifiedIntegrityManifest::verify(manifest, backup.id).unwrap();
         backup.integrity_manifest = Some(verified);
         backup.compatible_with = Some(ProductType::new("iPhone15,2".into()).unwrap());
@@ -393,8 +518,7 @@ mod tests {
             total_size_bytes: 0,
             file_count: 0,
             files: vec![],
-            manifest_hash: "0000000000000000000000000000000000000000000000000000000000000000"
-                .into(),
+            manifest_hash: make_verified_manifest(backup_id_a).manifest_hash,
             verified_at: OffsetDateTime::now_utc(),
         };
         let err = VerifiedIntegrityManifest::verify(manifest, backup_id_b).unwrap_err();
@@ -414,8 +538,7 @@ mod tests {
             total_size_bytes: 0,
             file_count: 3,
             files: vec![],
-            manifest_hash: "0000000000000000000000000000000000000000000000000000000000000000"
-                .into(),
+            manifest_hash: make_verified_manifest(backup_id).manifest_hash,
             verified_at: OffsetDateTime::now_utc(),
         };
         let err = VerifiedIntegrityManifest::verify(manifest, backup_id).unwrap_err();
@@ -435,8 +558,7 @@ mod tests {
             total_size_bytes: 9999,
             file_count: 0,
             files: vec![],
-            manifest_hash: "0000000000000000000000000000000000000000000000000000000000000000"
-                .into(),
+            manifest_hash: make_verified_manifest(backup_id).manifest_hash,
             verified_at: OffsetDateTime::now_utc(),
         };
         let err = VerifiedIntegrityManifest::verify(manifest, backup_id).unwrap_err();
@@ -450,16 +572,7 @@ mod tests {
     fn manifest_valid_passes_verification() {
         // D4.1: A valid manifest must pass verification.
         let backup_id = BackupId::new();
-        let manifest = IntegrityManifest {
-            schema_version: 1,
-            backup_id,
-            total_size_bytes: 0,
-            file_count: 0,
-            files: vec![],
-            manifest_hash: "0000000000000000000000000000000000000000000000000000000000000000"
-                .into(),
-            verified_at: OffsetDateTime::now_utc(),
-        };
+        let manifest = make_verified_manifest(backup_id);
         let verified = VerifiedIntegrityManifest::verify(manifest, backup_id).unwrap();
         assert_eq!(verified.inner().backup_id, backup_id);
     }

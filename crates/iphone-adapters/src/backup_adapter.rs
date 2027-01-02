@@ -525,22 +525,38 @@ impl BackupAdapter {
         entries.sort_by(|a, b| a.0.cmp(&b.0));
 
         let mut file_entries: Vec<iphone_domain::FileEntry> = Vec::with_capacity(entries.len());
-        let mut manifest_hasher = Sha256::new();
-        manifest_hasher.update(SCHEMA_VERSION.to_le_bytes());
-        manifest_hasher.update(backup_id.0.as_bytes());
-        manifest_hasher.update(total_size.to_le_bytes());
-        manifest_hasher.update(file_count.to_le_bytes());
         for (rel_path, sha256, size) in &entries {
             file_entries.push(iphone_domain::FileEntry {
                 path: rel_path.clone(),
                 sha256: sha256.clone(),
                 size: *size,
             });
-            manifest_hasher.update(rel_path.as_bytes());
-            manifest_hasher.update(sha256.as_bytes());
-            manifest_hasher.update(size.to_le_bytes());
         }
-        let manifest_hash = format!("{:x}", manifest_hasher.finalize());
+
+        // Use the SAME canonical JSON serialization as the domain's
+        // VerifiedIntegrityManifest::verify to ensure the manifest hash
+        // is computed identically in both places.
+        #[derive(serde::Serialize)]
+        struct CanonicalManifest<'a> {
+            schema_version: u32,
+            backup_id: &'a iphone_domain::BackupId,
+            total_size_bytes: u64,
+            file_count: u64,
+            files: &'a Vec<iphone_domain::FileEntry>,
+        }
+        let canonical = CanonicalManifest {
+            schema_version: SCHEMA_VERSION,
+            backup_id: &backup_id,
+            total_size_bytes: total_size,
+            file_count,
+            files: &file_entries,
+        };
+        let canonical_json = serde_json::to_vec(&canonical)
+            .map_err(|e| PortError::Filesystem(format!("cannot serialize manifest: {e}")))?;
+        use sha2::{Digest, Sha256};
+        let mut hasher = Sha256::new();
+        hasher.update(&canonical_json);
+        let manifest_hash = hex::encode(hasher.finalize());
 
         Ok(IntegrityManifest {
             schema_version: SCHEMA_VERSION,
@@ -570,6 +586,42 @@ mod tests {
     use std::ffi::OsString;
     use std::sync::Arc;
     use std::time::Duration;
+
+    /// Creates a valid test manifest with a properly computed canonical hash.
+    fn make_test_manifest(backup_id: iphone_domain::BackupId) -> iphone_domain::IntegrityManifest {
+        use serde_json;
+        use sha2::{Digest, Sha256};
+        // Compute canonical hash for empty manifest.
+        #[derive(serde::Serialize)]
+        struct CanonicalManifest<'a> {
+            schema_version: u32,
+            backup_id: &'a iphone_domain::BackupId,
+            total_size_bytes: u64,
+            file_count: u64,
+            files: &'a Vec<iphone_domain::FileEntry>,
+        }
+        let canonical = CanonicalManifest {
+            schema_version: 1,
+            backup_id: &backup_id,
+            total_size_bytes: 0,
+            file_count: 0,
+            files: &vec![],
+        };
+        let canonical_json = serde_json::to_vec(&canonical).unwrap();
+        let mut hasher = Sha256::new();
+        hasher.update(&canonical_json);
+        let computed_hash = hex::encode(hasher.finalize());
+
+        iphone_domain::IntegrityManifest {
+            schema_version: 1,
+            backup_id,
+            total_size_bytes: 0,
+            file_count: 0,
+            files: vec![],
+            manifest_hash: computed_hash,
+            verified_at: time::OffsetDateTime::UNIX_EPOCH,
+        }
+    }
 
     /// Scripted process runner recording every invocation.
     /// Response type for the fake runner, factored out to avoid clippy
@@ -1412,16 +1464,7 @@ mod tests {
         fs.dirs.lock().unwrap().push(backup_dir.clone());
 
         // Write a valid integrity manifest inside the backup dir.
-        let manifest = iphone_domain::IntegrityManifest {
-            schema_version: 1,
-            backup_id,
-            total_size_bytes: 0,
-            file_count: 0,
-            files: vec![],
-            manifest_hash: "0000000000000000000000000000000000000000000000000000000000000000"
-                .into(),
-            verified_at: OffsetDateTime::UNIX_EPOCH,
-        };
+        let manifest = make_test_manifest(backup_id);
         let json = serde_json::to_string(&manifest).unwrap();
         fs.files
             .lock()
@@ -1652,9 +1695,7 @@ mod tests {
                         total_size_bytes: 0,
                         file_count: 0,
                         files: vec![],
-                        manifest_hash:
-                            "0000000000000000000000000000000000000000000000000000000000000000"
-                                .into(),
+                        manifest_hash: make_test_manifest(backup_id).manifest_hash,
                         verified_at: clock.now(),
                     },
                     backup_id,

@@ -4,6 +4,7 @@ Section: utils
 Priority: optional
 Architecture: amd64
 Maintainer: Andy <garciandy579@gmail.com>
+Depends: ${shlibs:Depends}, libplist-2.0-4 (>= 2.0.0), libimobiledevice-1.0-6 (>= 1.0.0), libusbmuxd-4 (>= 1.0.0), libudev1 (>= 246), libc6 (>= 2.34)
 Description: iPhone manager for Linux (experimental packaging spike)
  idvc-man is a native Linux desktop application for managing iPhones,
  with data safety and reliability as top priorities. This package is an
