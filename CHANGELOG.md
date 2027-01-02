@@ -153,3 +153,49 @@
     handles `CreateBackup`.
   - `crates/iphone-application/src/ports.rs`: `FileSystemPort` gains `read_dir()`
     for recursive manifest calculation.
+- ODD-04 remediation (this PR #15): filesystem contract, manifest
+  cryptographic integrity, restore authorization, journal fail-closed,
+  DeviceLock, external backup import, last_seen update:
+  - `crates/iphone-adapters/src/filesystem_adapter.rs` (new): implements
+    `FileSystemPort` with `std::fs`; enforces relative paths under a
+    managed root; rejects absolute paths, traversal (`..`), symlinks in any
+    component; exclusive creation via `create_new`; atomic non-overwriting
+    publish using `renameat2(RENAME_NOREPLACE)` on Linux (fails explicitly
+    when unavailable); propagates `read_dir` errors; incremental
+    `read_chunk()`; errors sanitized to not leak private paths.
+  - `crates/iphone-domain/src/backup.rs`: `IntegrityManifest` canonical JSON
+    serialization (excludes `manifest_hash` and `verified_at`); SHA-256
+    recomputed and compared; rejects 64-zero hash, unknown schema,
+    malformed hash, `BackupId` mismatch, file count/size mismatch,
+    overflow, invalid/duplicate/traversal/absolute paths, unsorted entries;
+    `VerifiedIntegrityManifest` cannot be deserialized directly (deserialize
+    bypass returns error, must use `verify(expected_backup_id)`).
+  - `crates/iphone-domain/src/consent.rs`: `ApprovalToken.backup_id` made
+    required for restore (removed `Option`); `token_valid` rejects token
+    without `backup_id`; `restore_backup` enforces exact `BackupId` match.
+  - `crates/iphone-application/src/coordinator.rs`: journal fail-closed
+    (no `let _ =` on `transition`/`append`; errors propagate before native
+    tool execution); operation intent, device, backup, and phase persisted
+    before `idevicebackup2` invocation.
+  - `crates/iphone-application/src/policy.rs`: `DeviceLock` RAII guard
+    (`DeviceLockGuard`) auto-releases on success, error, and panic;
+    operations on different `DeviceId`s execute concurrently.
+  - `crates/iphone-application/src/ports.rs`: `BackupInspectionPort` gains
+    `import_backup(source_path)` for external backup import.
+  - `crates/iphone-adapters/src/backup_adapter.rs`:
+    `copy_external_to_staging()` copies external backup incrementally
+    (64 KiB chunks), computes per-file SHA-256 and manifest hash (same
+    canonical format as `create_backup`), rejects symlinks/traversal/special
+    files, atomic publish; `import_backup()` validates structure
+    (`apple-backup/` + valid `Info.plist` header), then delegates to
+    `copy_external_to_staging`, returns `Verified` backup with manifest.
+  - `crates/iphone-adapters/src/udid_registry.rs`: `device_id_for()`
+    updates `last_seen` on every UDID hit; `expire_older_than()` and
+    `remove()`/`shutdown()` respect active devices; tests with deterministic
+    clock.
+  - Packaging (PR #13): `packaging/deb/debian/control` Maintainer fixed to
+    `Andy <garciandy579@gmail.com>` (matches ODD-04); `Depends` includes
+    `${shlibs:Depends}`; `packaging/deb/debian/changelog` author line fixed
+    to valid email; CI workflow triggers on `main`, `feat/**`, `fix/**`,
+    and `workflow_dispatch`; maintains `contents: read`, `actionlint`,
+    `zizmor`.
